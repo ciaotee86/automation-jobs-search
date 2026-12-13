@@ -1,0 +1,75 @@
+# =============================================================================
+# Version Control & Workspace Docs
+# =============================================================================
+.git
+.gitignore
+.github
+Documents/
+specs/
+.specify/
+
+# =============================================================================
+# Environment & Secrets (NEVER bake into images)
+# =============================================================================
+.env
+.env.*
+!.env.example
+secrets/
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*credentials*.json
+*client_secret*.json
+*service_account*.json
+*token*.json
+
+# =============================================================================
+# Python Artifacts & Test Suites
+# =============================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+.uv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+**/tests/
+
+# =============================================================================
+# Node.js / Next.js Build Artifacts
+# =============================================================================
+node_modules/
+**/node_modules/
+.next/
+**/.next/
+out/
+.turbo/
+playwright-report/
+test-results/
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+
+# =============================================================================
+# Logs, Backups, Local DBs & IDE
+# =============================================================================
+logs/
+*.log
+backups/
+*.sql.gz
+*.dump
+*.sqlite
+*.db
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp

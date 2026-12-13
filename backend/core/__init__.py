@@ -1,0 +1,65 @@
+"""Core backend infrastructure: configuration, logging, errors, and security."""
+
+from backend.core.config import Settings, get_settings, reset_settings_cache
+from backend.core.errors import (
+    AppError,
+    AuthenticationError,
+    ConflictError,
+    NotFoundError,
+    PolicyViolationError,
+    RateLimitError,
+    SendBlockedError,
+    ServiceUnavailableError,
+    ValidationFailedError,
+)
+from backend.core.logging import (
+    bind_log_context,
+    clear_log_context,
+    configure_logging,
+    get_correlation_id,
+    get_logger,
+    redact_secrets,
+    set_correlation_id,
+)
+from backend.core.security import (
+    create_access_token,
+    decrypt_secret,
+    decrypt_token,
+    derive_fernet_key,
+    encrypt_secret,
+    encrypt_token,
+    hash_password,
+    verify_access_token,
+    verify_password,
+)
+
+__all__ = [
+    "AppError",
+    "AuthenticationError",
+    "ConflictError",
+    "NotFoundError",
+    "PolicyViolationError",
+    "RateLimitError",
+    "SendBlockedError",
+    "ServiceUnavailableError",
+    "Settings",
+    "ValidationFailedError",
+    "bind_log_context",
+    "clear_log_context",
+    "configure_logging",
+    "create_access_token",
+    "decrypt_secret",
+    "decrypt_token",
+    "derive_fernet_key",
+    "encrypt_secret",
+    "encrypt_token",
+    "get_correlation_id",
+    "get_logger",
+    "get_settings",
+    "hash_password",
+    "redact_secrets",
+    "reset_settings_cache",
+    "set_correlation_id",
+    "verify_access_token",
+    "verify_password",
+]

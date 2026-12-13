@@ -1,0 +1,51 @@
+# =============================================================================
+# Caddy Reverse Proxy — IT Freelance Job Hunter (Dedicated IPv4 VPS Profile)
+# Set CADDY_SITE_ADDRESS=jobs.example.com in .env for automatic HTTPS via Let's Encrypt.
+# Defaults to :80 when CADDY_SITE_ADDRESS is unset (local / upstream tunnel).
+# =============================================================================
+
+{$CADDY_SITE_ADDRESS::80} {
+	encode zstd gzip
+
+	log {
+		output stdout
+		format json
+		level INFO
+	}
+
+	header {
+		-Server
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		X-XSS-Protection "0"
+		Content-Security-Policy "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
+		{$CADDY_HSTS_HEADER:}
+	}
+
+	# Backend REST API
+	handle /api/* {
+		reverse_proxy api:8000 {
+			header_up X-Real-IP {remote_host}
+			health_uri /api/v1/health/live
+			health_interval 30s
+			health_timeout 5s
+		}
+	}
+
+	# Health endpoints mapped cleanly to FastAPI v1 health routes
+	handle /health/* {
+		rewrite * /api/v1{uri}
+		reverse_proxy api:8000 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	# Next.js Operator Dashboard (Signal Desk)
+	handle {
+		reverse_proxy dashboard:3000 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+}
