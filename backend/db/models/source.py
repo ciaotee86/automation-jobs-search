@@ -115,6 +115,12 @@ class Source(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         default=SourceHealthStatus.HEALTHY,
         server_default=SourceHealthStatus.HEALTHY.value,
     )
+    consecutive_failures: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
     config_json: Mapped[dict[str, Any]] = mapped_column(
         JSONType,
         nullable=False,
