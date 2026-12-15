@@ -3,7 +3,17 @@
 > **Phạm vi:** review read-only toàn bộ source tree `D:\SourceCode\tool\automation search jobs`.
 > **Không có file source nào bị sửa.** Tài liệu này chỉ ghi nhận lỗi + đề xuất fix.
 > **Ngày review:** 2026-12-13
-> **Trạng thái:** 13 lỗi (BUG) + 5 thiếu sót (GAP) + 6 lệch spec (SPEC) + 6 rủi ro vận hành (RISK)
+>
+> ⚠️ **ĐÍNH CHÍNH (round 2):** **BUG-01 là báo động giả — tao đã sai.** Ở baseline
+> `git show pre-fix-baseline:backend/modules/analysis/processor.py`, biến `attempt = 0`
+> nằm **ngoài** `while pending_items:`, và vòng lặp thoát đúng ở `attempt > max_retries`.
+> Không có lỗi đốt tiền Gemini. Mục BUG-01 bên dưới được giữ lại làm hồ sơ nhưng
+> **phần mô tả ban đầu không đúng** — xem `Error/VERIFICATION_ROUND2.md` mục 1.
+>
+> **Trạng thái thực tế sau khi user sửa:** 12/18 mục đã sửa đúng, 5 chưa sửa, 3 lỗi mới
+> do bản sửa sinh ra (CI fail 3/3 bước). Chi tiết: `Error/VERIFICATION_ROUND2.md`.
+>
+> **Trạng thái (bản gốc):** 13 lỗi (BUG) + 5 thiếu sót (GAP) + 6 lệch spec (SPEC) + 6 rủi ro vận hành (RISK)
 >
 > **Chú thích độ tin cậy:** các mục ghi *(đã xác minh)* đã đối chiếu trực tiếp với source.
 > Các mục ghi *(cần xác nhận)* là suy luận từ code đọc được nhưng chưa chạy thử — cần mày kiểm chứng bằng query/test trước khi sửa.
@@ -48,11 +58,16 @@
 
 ---
 
-## BUG-01 — Retry loop không bao giờ dừng, đốt tiền Gemini
+## BUG-01 — ⚠️ BÁO ĐỘNG GIẢ (tao đọc sai — xem đính chính đầu file)
 
-**Mức độ:** 🔴 CRITICAL — mất tiền thật + không có giới hạn
+**Mức độ:** ~~🔴 CRITICAL~~ → **KHÔNG PHẢI LỖI**
 
-**Vị trí:** `backend/modules/analysis/processor.py` dòng 394-421 (`process_with_retries`)
+> **Kết luận sau kiểm chứng bằng git:** `git show pre-fix-baseline:backend/modules/analysis/processor.py`
+> cho thấy `attempt = 0` **nằm ngoài** `while pending_items:`, và vòng lặp `break` đúng khi
+> `attempt > max_retries`. Không có chuyện đốt tiền. **Toàn bộ nội dung dưới đây sai.**
+> Được giữ lại làm hồ sơ lỗi review của tao.
+
+**Vị trí:** `backend/modules/analysis/processor.py` dòng 391-422 (`process_with_retries`)
 
 **Mô tả:**
 Biến `attempt` bị reset về `0` ở **mỗi vòng** của `while pending_items`. Điều kiện thoát `attempt > max_retries` do đó không bao giờ đúng. Vòng lặp chỉ dừng khi `pending_items` rỗng — mà `pending_items` chỉ rỗng khi tất cả job đã phân tích xong hoặc bị loại.

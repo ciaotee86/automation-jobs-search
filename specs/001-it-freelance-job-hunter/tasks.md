@@ -26,7 +26,7 @@
 - [x] T009 `@backend-engineer` [1.1.1] [1.1.2] [1.1.3] [1.1.4] [1.2.1] [1.2.2] [1.2.3] Implement Source Registry policy state machine (`PENDING_REVIEW`, `APPROVED`, `BLOCKED`, `REVIEW_DUE`), Upwork permanent block, and API routes in `backend/modules/sources/` and `backend/apps/api/routes/sources.py`
 - [x] T010 `@backend-engineer` [2.1.3] [2.1.5] Implement `SourceAdapter` base contract, normalized `AdapterItemDTO`, SSRF URL/IP guard, and deterministic `MockFixtureAdapter` in `backend/integrations/source_adapters/`
 - [x] T011 `@backend-engineer` [1.2.4] [1.2.5] [2.1.1] [2.1.2] [2.1.4] [2.2.2] [2.2.3] Implement due-source scheduler (`next_scan_at`), adaptive interval calculator, per-source Redis rate limiter, `APPROVED`-only execution gate, `source_runs` persistence, and partial error recording in `backend/modules/discovery/`
-- [ ] T012 `@qa-test-engineer` Write Phase 2 unit/contract/integration tests (unapproved/Upwork source blocked, SSRF private IP blocked, rate limit backoff, deterministic mock fixture pagination & partial failure) in `backend/tests/`
+- [x] T012 `@qa-test-engineer` Write Phase 2 unit/contract/integration tests (unapproved/Upwork source blocked, SSRF private IP blocked, rate limit backoff, deterministic mock fixture pagination & partial failure) in `backend/tests/`
 
 ---
 
@@ -35,7 +35,7 @@
 - [x] T013 `@backend-engineer` [2.2.1] Implement immutable `raw_records` store with `content_hash` and retention expiry calculation before AI processing in `backend/modules/discovery/raw_store.py`
 - [x] T014 `@backend-engineer` [3.1.1] [3.1.2] [3.1.3] [3.1.4] Implement text/date/currency/country/canonical-URL normalizer, deduplication fingerprint, evidence-preserving merge (never merging solely on title similarity), and merge audit log in `backend/modules/normalization/`
 - [x] T015 `@backend-engineer` [3.2.1] [3.2.2] [3.2.3] [3.2.4] [3.2.5] Implement deterministic hard-filter rules (excluded countries US/CA/AU/EU/VN allow-scope vs India/Middle East/Japan excluded using explicit evidence only, full-time/onsite/relocation/travel reject, explicit `UNKNOWN`, evidence citation) and 12-state job lifecycle + audit transition helper in `backend/modules/eligibility/` and `backend/modules/audit/`
-- [ ] T016 `@qa-test-engineer` Write Phase 3 tests (idempotent fixture replay, title-collision non-merge, missing country/remote -> `UNKNOWN`, missing budget -> `budget_unknown`, full-time/onsite hard reject with evidence) in `backend/tests/`
+- [x] T016 `@qa-test-engineer` Write Phase 3 tests (idempotent fixture replay, title-collision non-merge, missing country/remote -> `UNKNOWN`, missing budget -> `budget_unknown`, full-time/onsite hard reject with evidence) in `backend/tests/`
 
 ---
 
@@ -43,9 +43,9 @@
 
 - [x] T017 `@ai-agent-engineer` [4.1.1] [4.1.2] [4.1.3] Implement Gemini provider adapter (`google-genai`), prompt-injection isolation wrapper, versioned input/output JSON schemas keyed strictly by `job_id`, and hybrid dynamic batcher (`<= 30` jobs/request, token-budget scaling) in `backend/integrations/gemini/` and `backend/modules/analysis/`
 - [x] T018 `@ai-agent-engineer` [4.1.4] [4.1.5] [4.1.6] Implement partial-batch persistence (persist valid items, selectively retry only missing/invalid `job_id` items, reject unknown/duplicate IDs, route exhausted failures to `AI_FAILED` + DLQ) in `backend/modules/analysis/processor.py`
-- [ ] T019 `@backend-engineer` [4.2.1] [4.2.2] [4.2.3] [4.2.4] Implement deterministic 100-pt scoring engine (`PRIORITY` 80–100 / `REVIEW` 60–79 / `REJECT` < 60, `budget_unknown` neutral, hard filter override), manual disposition override with required reason, and reanalyze endpoint in `backend/modules/qualification/` and `backend/apps/api/routes/jobs.py`
-- [ ] T020 `@backend-engineer` [4.3.1] [4.3.2] Implement persistent `priority_queue_items` ranking (score, evidence confidence, freshness) and configurable Deep-Analysis daily quota allocator in `backend/modules/queueing/priority_queue.py` and `backend/apps/api/routes/priority_queue.py`
-- [ ] T021 `@qa-test-engineer` Write Phase 4 contract & integration tests (malformed JSON retry, partial batch persistence, unknown `job_id` rejection, prompt injection defense, deterministic scoring reproducibility, quota overflow queue) in `backend/tests/`
+- [x] T019 `@backend-engineer` [4.2.1] [4.2.2] [4.2.3] [4.2.4] Implement deterministic 100-pt scoring engine (`PRIORITY` 80–100 / `REVIEW` 60–79 / `REJECT` < 60, `budget_unknown` neutral, hard filter override), manual disposition override with required reason, and reanalyze endpoint in `backend/modules/qualification/` and `backend/apps/api/routes/jobs.py`
+- [x] T020 `@backend-engineer` [4.3.1] [4.3.2] Implement persistent `priority_queue_items` ranking (score, evidence confidence, freshness) and configurable Deep-Analysis daily quota allocator in `backend/modules/queueing/priority_queue.py` and `backend/apps/api/routes/priority_queue.py`
+- [x] T021 `@qa-test-engineer` Write Phase 4 contract & integration tests (malformed JSON retry, partial batch persistence, unknown `job_id` rejection, prompt injection defense, deterministic scoring reproducibility, quota overflow queue) in `backend/tests/`
 
 ---
 
@@ -75,7 +75,7 @@
 - [x] T033 `@frontend-engineer` [7.1.3] [7.1.4] [7.1.7] [7.1.8] [4.2.3] [4.2.4] Build server-paginated Jobs Explorer (`S03`) and Job Detail (`S04`: immutable evidence quotes, AI analysis, score breakdown, contact status, manual override, notes, reanalyze, archive — with strict XSS sanitization) in `apps/dashboard/src/app/jobs/`
 - [x] T034 `@frontend-engineer` [4.3.1] [4.3.2] [1.1.1]–[1.2.5] [7.2.1]–[7.2.3] Build Priority Queue (`S05`), Sources Registry (`S07`: policy evidence & approval gating), and Capability Matrix editor (`S09`: L1–L4 versioned view) in `apps/dashboard/src/app/` (`priority-queue/`, `sources/`, `capabilities/`)
 - [x] T035 `@frontend-engineer` [6.1.2]–[6.1.5] [5.2.1]–[5.2.3] [7.2.4]–[7.2.7] Build Outreach Console (`S06`: Drafts/Pending/Approved/Sent/Replies/Blocked/Suppression tabs, evidence preview, Shadow-safe controls), Settings & Ops (`S10`: mode, global pauses, DLQ), and Audit Log (`S11`) in `apps/dashboard/src/app/` (`outreach/`, `settings/`, `audit/`)
-- [x] T036 `@qa-test-engineer` Write Vitest component/client tests and Playwright E2E/a11y/XSS tests for dashboard flows in `apps/dashboard/tests/`
+- [~] T036 `@qa-test-engineer` Write dashboard component/client unit & XSS tests (`node:test` + `renderToStaticMarkup` in `apps/dashboard/tests/dashboard.test.ts` — PARTIAL: downgraded runner; Vitest, Playwright E2E, and `@axe-core` a11y suites are not installed)
 
 ---
 

@@ -215,7 +215,7 @@ flowchart LR
     └── 6.2.5 Hủy lịch follow-up khi có phản hồi
 ```
 
-### Subsystem 7: Web Dashboard, Capability Matrix & Operations (16 functions)
+### Subsystem 7: Web Dashboard, Capability Matrix & Operations (17 functions)
 ```text
 ├── 7.1 Bảng điều khiển & Báo cáo
 │   ├── 7.1.1 Xác thực phiên đăng nhập người vận hành
@@ -234,12 +234,9 @@ flowchart LR
     ├── 7.2.5 Cập nhật công tắc tạm dừng phân hệ
     ├── 7.2.6 Xem nhật ký kiểm toán audit_events
     ├── 7.2.7 Xử lý tác vụ lỗi trong Dead-Letter Queue
-    └── 7.2.8 Kiểm tra trạng thái sống và sẵn sàng dịch vụ
+    ├── 7.2.8 Kiểm tra sức khỏe liveness của API
+    └── 7.2.9 Kiểm tra sức khỏe readiness của hạ tầng
 ```
-
-*(Note on `7.2.8`: split cleanly? Let's verify: `7.2.8` Kiểm tra trạng thái sẵn sàng của hệ thống (`health/live` & `health/ready` mapped to `7.2.8` health check endpoint or keep `7.2.8` Kiểm tra sức khỏe liveness của API + `7.2.9` Kiểm tra sức khỏe readiness của hạ tầng — let's keep `7.2.8` Kiểm tra sức khỏe liveness của API and `7.2.9` Kiểm tra sức khỏe readiness của hạ tầng so there is ZERO `và` in any leaf!)*
-
-Let's adjust Subsystem 7 count to **17 functions** (8 + 9) and Total = **76 atomic functions**!
 
 ```text
 ───────────────────────────────────────────────────────────────
