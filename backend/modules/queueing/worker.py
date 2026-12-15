@@ -12,6 +12,7 @@ from arq.connections import ArqRedis, RedisSettings
 from backend.core.config import Settings, get_settings
 from backend.core.logging import bind_log_context, clear_log_context, configure_logging, get_logger
 from backend.db.session import init_engine
+from backend.integrations.gemini.client import aclose_cached_sdk_clients
 from backend.modules.queueing.idempotency import build_idempotency_key
 from backend.modules.queueing.redis_client import RedisClientWrapper
 
@@ -72,6 +73,7 @@ async def shutdown(ctx: dict[str, Any]) -> None:
     redis_wrapper: RedisClientWrapper | None = ctx.get("redis_wrapper")
     if redis_wrapper is not None:
         await redis_wrapper.close()
+    await aclose_cached_sdk_clients()
     engine = ctx.get("engine")
     if engine is not None and hasattr(engine, "dispose"):
         await engine.dispose()

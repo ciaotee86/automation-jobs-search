@@ -76,10 +76,11 @@ async def run_discovery_tick(ctx: dict[str, Any]) -> dict[str, Any]:
     """Select due APPROVED sources and run discovery unless discovery_paused is true."""
     await worker_heartbeat(ctx)
     cfg: Settings = ctx.get("settings") or get_settings()
-    factory = get_session_factory()
-    sources_scanned = 0
-    errors = 0
+    if not bool(getattr(cfg, "worker_enable_discovery", True)):
+        logger.info("Discovery tick skipped: worker_enable_discovery is false")
+        return {"status": "disabled", "sources_scanned": 0}
 
+    factory = get_session_factory()
     async with factory() as session:
         if await SchedulerService.is_discovery_paused(session, settings=cfg):
             logger.info("Discovery tick skipped: discovery is paused")
@@ -88,33 +89,54 @@ async def run_discovery_tick(ctx: dict[str, Any]) -> dict[str, Any]:
         due_sources = await SchedulerService.select_due_sources(
             session, limit=25, settings=cfg
         )
-        runner = DiscoveryRunner(settings=cfg, redis_wrapper=ctx.get("redis_wrapper"))
-        for source in due_sources:
+        due_source_ids = [s.id for s in due_sources]
+
+    sources_scanned = 0
+    errors = 0
+    runner = DiscoveryRunner(settings=cfg, redis_wrapper=ctx.get("redis_wrapper"))
+    for source_id in due_source_ids:
+        async with factory() as src_session:
             try:
-                adapter = build_adapter_for_source(source)
+                src = await src_session.get(Source, source_id)
+                if src is None:
+                    continue
+                adapter = build_adapter_for_source(src)
                 await runner.run_source(
-                    session,
-                    source,
+                    src_session,
+                    src,
                     adapter,
                     discovery_paused=False,
                     actor_id="worker_discovery_tick",
                 )
+                await src_session.commit()
                 sources_scanned += 1
-            except ConflictError:
-                logger.info(
-                    "Discovery tick skipped source: scan lock already held",
-                    extra={"entity_id": str(source.id)},
-                )
+            except ConflictError as exc:
+                await src_session.rollback()
+                details = getattr(exc, "details", None) or {}
+                if details.get("lock_key"):
+                    logger.info(
+                        "Discovery tick skipped source: scan lock already held",
+                        extra={"entity_id": str(source_id)},
+                    )
+                else:
+                    errors += 1
+                    logger.warning(
+                        "Discovery tick hit unexpected ConflictError",
+                        extra={
+                            "entity_id": str(source_id),
+                            "error_code": getattr(exc, "code", "CONFLICT"),
+                        },
+                    )
             except Exception as exc:
+                await src_session.rollback()
                 errors += 1
                 logger.warning(
                     "Discovery tick failed for source",
                     extra={
-                        "entity_id": str(source.id),
+                        "entity_id": str(source_id),
                         "error_type": type(exc).__name__,
                     },
                 )
-        await session.commit()
 
     return {"status": "ok", "sources_scanned": sources_scanned, "errors": errors}
 
@@ -123,6 +145,9 @@ async def run_ai_batch_tick(ctx: dict[str, Any]) -> dict[str, Any]:
     """Run dynamic batch AI analysis on PREFILTERED jobs and score results."""
     await worker_heartbeat(ctx)
     cfg: Settings = ctx.get("settings") or get_settings()
+    if not bool(getattr(cfg, "worker_enable_ai_batch", True)):
+        logger.info("AI batch tick skipped: worker_enable_ai_batch is false")
+        return {"status": "disabled", "processed": 0}
     if not cfg.get_gemini_api_keys():
         logger.info("AI batch tick skipped: Gemini API keys not configured")
         return {"status": "unconfigured", "processed": 0}
@@ -133,6 +158,7 @@ async def run_ai_batch_tick(ctx: dict[str, Any]) -> dict[str, Any]:
             logger.info("AI batch tick skipped: ai_processing_paused is true")
             return {"status": "paused", "processed": 0}
 
+        max_jobs = max(1, min(30, int(getattr(cfg, "ai_batch_max_jobs", 10))))
         jobs = list(
             (
                 await session.execute(
@@ -146,7 +172,7 @@ async def run_ai_batch_tick(ctx: dict[str, Any]) -> dict[str, Any]:
                         )
                     )
                     .order_by(Job.created_at.asc())
-                    .limit(30)
+                    .limit(max_jobs)
                 )
             )
             .scalars()
@@ -173,28 +199,31 @@ async def run_ai_batch_tick(ctx: dict[str, Any]) -> dict[str, Any]:
             )
             for j in jobs
         ]
+        BATCH_COMMIT_SIZE = 5
         processor = BatchAnalysisProcessor(_build_worker_gemini_client(cfg, ctx))
-        summary = await processor.process_with_retries(
-            session,
-            items,
-            capabilities=capabilities,
-            commit=False,
-        )
+        total_succeeded = 0
+        total_ai_failed = 0
 
-        for job_id in summary.succeeded_ids:
-            score_row = await QualificationService.score_job(session, job_id)
-            if score_row.disposition.value in {"PRIORITY", "REVIEW"}:
-                job = await session.get(Job, job_id)
-                if job is not None:
-                    await PriorityQueueService.enqueue_job(
-                        session, job, score_snapshot=score_row.total_score
-                    )
+        for idx in range(0, len(items), BATCH_COMMIT_SIZE):
+            chunk = items[idx : idx + BATCH_COMMIT_SIZE]
+            summary = await processor.process_with_retries(
+                session,
+                chunk,
+                capabilities=capabilities,
+                commit=False,
+            )
 
-        await session.commit()
+            for job_id in summary.succeeded_ids:
+                await QualificationService.score_job(session, job_id)
+
+            await session.commit()
+            total_succeeded += len(summary.succeeded_ids)
+            total_ai_failed += len(summary.ai_failed_ids)
+
         return {
             "status": "ok",
-            "succeeded": len(summary.succeeded_ids),
-            "ai_failed": len(summary.ai_failed_ids),
+            "succeeded": total_succeeded,
+            "ai_failed": total_ai_failed,
         }
 
 
@@ -202,6 +231,9 @@ async def run_deep_analysis_tick(ctx: dict[str, Any]) -> dict[str, Any]:
     """Allocate daily Deep-Analysis quota and process DEEP_ANALYSIS_PENDING jobs."""
     await worker_heartbeat(ctx)
     cfg: Settings = ctx.get("settings") or get_settings()
+    if not bool(getattr(cfg, "worker_enable_deep_analysis", True)):
+        logger.info("Deep analysis tick skipped: worker_enable_deep_analysis is false")
+        return {"status": "disabled", "analyzed": 0}
     if not cfg.get_gemini_api_keys():
         logger.info("Deep analysis tick skipped: Gemini API keys not configured")
         return {"status": "unconfigured", "analyzed": 0}
@@ -214,7 +246,7 @@ async def run_deep_analysis_tick(ctx: dict[str, Any]) -> dict[str, Any]:
             return {"status": "paused", "analyzed": 0}
 
         await PriorityQueueService.allocate_daily_deep_analysis(
-            session, settings=cfg, actor_id="worker_deep_analysis_tick"
+            session, settings=cfg, actor_id="worker_deep_analysis_tick", commit=True
         )
         pending_items = list(
             (
@@ -283,17 +315,18 @@ async def run_deep_analysis_tick(ctx: dict[str, Any]) -> dict[str, Any]:
             ).scalar_one_or_none()
             deep_result = None
             try:
-                deep_result = await analyzer.analyze_job(
-                    session,
-                    job,
-                    evidences=evidences,
-                    capabilities=capabilities,
-                    initial_analysis=initial,
-                )
-                await ContactService.discover_and_persist_contacts(session, job)
-                await PriorityQueueService.mark_completed(
-                    session, job.id, status="COMPLETED"
-                )
+                async with session.begin_nested():
+                    deep_result = await analyzer.analyze_job(
+                        session,
+                        job,
+                        evidences=evidences,
+                        capabilities=capabilities,
+                        initial_analysis=initial,
+                    )
+                    await ContactService.discover_and_persist_contacts(session, job)
+                    await PriorityQueueService.mark_completed(
+                        session, job.id, status="COMPLETED"
+                    )
                 analyzed_count += 1
             except Exception as exc:
                 await PriorityQueueService.mark_completed(
@@ -339,6 +372,7 @@ async def run_deep_analysis_tick(ctx: dict[str, Any]) -> dict[str, Any]:
                     "Deep analysis failed for queued job",
                     extra={"entity_id": str(job.id), "error_type": type(exc).__name__},
                 )
+                await session.commit()
                 continue
 
             # Auto-draft outreach for CONTACT_READY + GMAIL_READY jobs without an existing draft
@@ -396,7 +430,7 @@ async def run_deep_analysis_tick(ctx: dict[str, Any]) -> dict[str, Any]:
                                 },
                             )
 
-        await session.commit()
+            await session.commit()
 
     return {"status": "ok", "analyzed": analyzed_count}
 
@@ -405,6 +439,9 @@ async def run_gmail_reply_sync_tick(ctx: dict[str, Any]) -> dict[str, Any]:
     """Synchronize Gmail threads for sent outreach, handle opt-outs, and stop follow-ups."""
     await worker_heartbeat(ctx)
     cfg: Settings = ctx.get("settings") or get_settings()
+    if not bool(getattr(cfg, "worker_enable_reply_sync", True)):
+        logger.info("Gmail reply sync tick skipped: worker_enable_reply_sync is false")
+        return {"status": "disabled", "threads_checked": 0}
     try:
         gmail_client = GoogleGmailClient.from_settings(cfg)
     except PolicyViolationError:
@@ -428,6 +465,10 @@ async def run_gmail_reply_sync_tick(ctx: dict[str, Any]) -> dict[str, Any]:
 async def run_retention_cleanup_tick(ctx: dict[str, Any]) -> dict[str, Any]:
     """Delete expired RawRecord payloads whose retention_expires_at has passed."""
     await worker_heartbeat(ctx)
+    cfg: Settings = ctx.get("settings") or get_settings()
+    if not bool(getattr(cfg, "worker_enable_retention", True)):
+        logger.info("Retention cleanup tick skipped: worker_enable_retention is false")
+        return {"status": "disabled", "deleted_raw_records": 0}
     now = utc_now()
     factory = get_session_factory()
     async with factory() as session:
@@ -451,6 +492,9 @@ async def run_dlq_retry_tick(ctx: dict[str, Any]) -> dict[str, Any]:
     """Process DLQ items marked RETRYING and transition them to RESOLVED or back to PENDING."""
     await worker_heartbeat(ctx)
     cfg: Settings = ctx.get("settings") or get_settings()
+    if not bool(getattr(cfg, "worker_enable_dlq_retry", True)):
+        logger.info("DLQ retry tick skipped: worker_enable_dlq_retry is false")
+        return {"status": "disabled", "resolved": 0, "failed": 0}
     factory = get_session_factory()
     resolved_count = 0
     requeued_count = 0
@@ -508,11 +552,7 @@ async def run_dlq_retry_tick(ctx: dict[str, Any]) -> dict[str, Any]:
                     )
                     if job.id not in summary.succeeded_ids:
                         raise RuntimeError("Batch analysis retry did not succeed.")
-                    score_row = await QualificationService.score_job(session, job.id)
-                    if score_row.disposition.value in {"PRIORITY", "REVIEW"}:
-                        await PriorityQueueService.enqueue_job(
-                            session, job, score_snapshot=score_row.total_score
-                        )
+                    await QualificationService.score_job(session, job.id)
                 elif task == "deep_analysis":
                     if not cfg.get_gemini_api_keys():
                         raise RuntimeError("Gemini API keys not configured for DLQ retry.")
@@ -643,7 +683,7 @@ class WorkerSettings:
         cron(worker_heartbeat, second={0, 30}, run_at_startup=True),
         cron(run_discovery_tick, minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55}),
         cron(run_ai_batch_tick, minute={2, 12, 22, 32, 42, 52}),
-        cron(run_deep_analysis_tick, minute=15),
+        cron(run_deep_analysis_tick, hour=3, minute=15),
         cron(run_gmail_reply_sync_tick, minute={7, 22, 37, 52}),
         cron(run_retention_cleanup_tick, hour=3, minute=0),
         cron(run_dlq_retry_tick, minute={4, 19, 34, 49}),
@@ -651,6 +691,6 @@ class WorkerSettings:
     on_startup = startup
     on_shutdown = shutdown
     max_jobs = get_settings().queue_concurrency
-    job_timeout = 300
+    job_timeout = 900
     max_tries = 3
     retry_jobs = True
