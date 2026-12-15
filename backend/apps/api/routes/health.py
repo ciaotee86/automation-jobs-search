@@ -4,23 +4,28 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
-from sqlalchemy import text
+from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.apps.api.deps import get_token_revocation_store
+from backend.apps.api.deps import get_current_operator, get_db, get_token_revocation_store
 from backend.apps.api.schemas import (
     ApiResponse,
     DependencyCheck,
     HealthLiveData,
+    HealthMetricsData,
     HealthReadyData,
+    OperatorProfile,
     envelope,
 )
 from backend.core.config import Settings, get_settings
 from backend.core.logging import get_logger
 from backend.core.security import verify_access_token
+from backend.db.models import DlqItem, Job, Source
+from backend.db.models.enums import SourceHealthStatus
 from backend.db.session import get_engine, init_engine
 from backend.modules.queueing.redis_client import RedisClientWrapper
 from backend.modules.queueing.worker import WORKER_HEARTBEAT_KEY
@@ -188,5 +193,102 @@ async def health_ready(
         outreach_mode=settings.outreach_mode,
         outreach_global_pause=settings.outreach_global_pause,
         timestamp=datetime.now(timezone.utc),
+    )
+    return envelope(request, payload.model_dump(mode="json"))
+
+
+async def _get_worker_heartbeat_age_seconds(settings: Settings) -> float | None:
+    wrapper = RedisClientWrapper(settings.redis_url, connect_timeout=0.5, socket_timeout=0.5)
+    try:
+        raw_hb = await asyncio.wait_for(wrapper.get(WORKER_HEARTBEAT_KEY), timeout=0.6)
+        if not raw_hb:
+            return None
+        cleaned = str(raw_hb).strip()
+        if cleaned.endswith("Z"):
+            cleaned = cleaned[:-1] + "+00:00"
+        parsed_dt = datetime.fromisoformat(cleaned)
+        if parsed_dt.tzinfo is None:
+            parsed_dt = parsed_dt.replace(tzinfo=timezone.utc)
+        age = (datetime.now(timezone.utc) - parsed_dt.astimezone(timezone.utc)).total_seconds()
+        return round(max(0.0, age), 3)
+    except Exception:
+        return None
+    finally:
+        try:
+            await wrapper.close()
+        except Exception:
+            pass
+
+
+@router.get("/metrics", response_model=ApiResponse[HealthMetricsData])
+async def health_metrics(
+    request: Request,
+    _operator: Annotated[OperatorProfile, Depends(get_current_operator)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> dict[str, Any]:
+    """Return authenticated operational metrics across jobs, DLQ, sources, and worker heartbeat."""
+    dlq_pending_count = int(
+        (
+            await db.execute(
+                select(func.count()).select_from(DlqItem).where(DlqItem.status == "PENDING")
+            )
+        ).scalar_one()
+        or 0
+    )
+
+    lifecycle_rows = (
+        await db.execute(
+            select(Job.lifecycle_status, func.count()).group_by(Job.lifecycle_status)
+        )
+    ).all()
+    jobs_by_lifecycle: dict[str, int] = {}
+    for status_val, count_val in lifecycle_rows:
+        key = status_val.value if hasattr(status_val, "value") else str(status_val)
+        jobs_by_lifecycle[key] = int(count_val or 0)
+
+    failed_sources_count = int(
+        (
+            await db.execute(
+                select(func.count())
+                .select_from(Source)
+                .where(Source.health_status == SourceHealthStatus.FAILED)
+            )
+        ).scalar_one()
+        or 0
+    )
+
+    consecutive_col = getattr(Source, "consecutive_failures", None)
+    if consecutive_col is not None:
+        auto_disabled_filter = and_(
+            Source.enabled.is_(False),
+            or_(
+                Source.health_status == SourceHealthStatus.FAILED,
+                consecutive_col >= 5,
+            ),
+        )
+    else:
+        auto_disabled_filter = and_(
+            Source.enabled.is_(False),
+            Source.health_status == SourceHealthStatus.FAILED,
+        )
+
+    auto_disabled_sources_count = int(
+        (
+            await db.execute(
+                select(func.count()).select_from(Source).where(auto_disabled_filter)
+            )
+        ).scalar_one()
+        or 0
+    )
+
+    worker_heartbeat_age_seconds = await _get_worker_heartbeat_age_seconds(settings)
+
+    payload = HealthMetricsData(
+        dlq_pending_count=dlq_pending_count,
+        jobs_by_lifecycle=jobs_by_lifecycle,
+        failed_sources_count=failed_sources_count,
+        auto_disabled_sources_count=auto_disabled_sources_count,
+        worker_heartbeat_age_seconds=worker_heartbeat_age_seconds,
     )
     return envelope(request, payload.model_dump(mode="json"))

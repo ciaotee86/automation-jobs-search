@@ -114,6 +114,14 @@ class HealthReadyData(BaseModel):
     timestamp: datetime
 
 
+class HealthMetricsData(BaseModel):
+    dlq_pending_count: int = Field(ge=0)
+    jobs_by_lifecycle: dict[str, int] = Field(default_factory=dict)
+    failed_sources_count: int = Field(ge=0)
+    auto_disabled_sources_count: int = Field(ge=0)
+    worker_heartbeat_age_seconds: float | None = None
+
+
 # --- Auth ---
 
 

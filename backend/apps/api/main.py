@@ -37,8 +37,13 @@ from backend.core.logging import (
     get_logger,
     redact_secrets,
 )
-from backend.core.security import LoginRateLimiter, TokenRevocationStore
+from backend.core.security import (
+    LoginRateLimiter,
+    TokenRevocationStore,
+    aclose_rate_limit_redis_clients,
+)
 from backend.db.session import dispose_engine, init_engine
+from backend.integrations.gemini.client import aclose_cached_sdk_clients
 
 logger = get_logger(__name__)
 _CORRELATION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -97,6 +102,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            await aclose_rate_limit_redis_clients()
+            await aclose_cached_sdk_clients()
             await dispose_engine()
             logger.info("API shutdown complete")
 

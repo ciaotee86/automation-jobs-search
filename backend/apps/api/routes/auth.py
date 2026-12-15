@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
@@ -34,7 +35,15 @@ def _get_login_rate_limiter(request: Request) -> LoginRateLimiter:
     return limiter if isinstance(limiter, LoginRateLimiter) else _FALLBACK_LOGIN_LIMITER
 
 
-def _client_rate_limit_key(request: Request) -> str:
+def _client_rate_limit_key(request: Request, settings: Settings | None = None) -> str:
+    resolved_settings = settings or get_settings()
+    if resolved_settings.trust_cloudflare_headers:
+        cf_ip = request.headers.get("CF-Connecting-IP")
+        if cf_ip and cf_ip.strip():
+            try:
+                return str(ipaddress.ip_address(cf_ip.strip()))
+            except ValueError:
+                pass
     host = request.client.host if request.client and request.client.host else "unknown"
     return host.strip() or "unknown"
 
@@ -73,7 +82,7 @@ async def login(
 ) -> dict:
     """Authenticate operator credentials and issue a signed JWT."""
     limiter = _get_login_rate_limiter(request)
-    client_key = _client_rate_limit_key(request)
+    client_key = _client_rate_limit_key(request, settings=settings)
     allowed, retry_after = await limiter.check_allowed(
         client_key,
         redis_url=settings.redis_url,
