@@ -99,6 +99,7 @@ class SourceData(BaseModel):
     last_success_at: datetime | None = None
     next_scan_at: datetime | None = None
     health_status: SourceHealthStatus
+    consecutive_failures: int = 0
     qualification_rate_pct: float = 0.0
     noise_rate_pct: float = 0.0
     failure_rate_pct: float = 0.0

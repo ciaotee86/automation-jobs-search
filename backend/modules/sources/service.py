@@ -243,6 +243,7 @@ class SourceService:
                 source.enabled = enabled
                 if enabled:
                     source.health_status = SourceHealthStatus.HEALTHY
+                    source.consecutive_failures = 0
                     if source.next_scan_at is None:
                         source.next_scan_at = utc_now()
                 else:

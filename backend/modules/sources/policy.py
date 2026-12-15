@@ -63,6 +63,7 @@ def serialize_source(
         last_success_at=source.last_success_at,
         next_scan_at=source.next_scan_at,
         health_status=source.health_status,
+        consecutive_failures=int(getattr(source, "consecutive_failures", 0) or 0),
         qualification_rate_pct=float(qualification_rate_pct),
         noise_rate_pct=float(noise_rate_pct),
         failure_rate_pct=float(failure_rate_pct),
@@ -143,9 +144,11 @@ async def approve_source(
     source.policy_reviewed_at = now
     source.enabled = bool(enable)
     source.health_status = SourceHealthStatus.HEALTHY if enable else SourceHealthStatus.PAUSED
-    if enable and source.next_scan_at is None:
-        source.next_scan_at = now
-    elif not enable:
+    if enable:
+        source.consecutive_failures = 0
+        if source.next_scan_at is None:
+            source.next_scan_at = now
+    else:
         source.next_scan_at = None
 
     await session.flush()
