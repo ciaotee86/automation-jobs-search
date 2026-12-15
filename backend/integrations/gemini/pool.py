@@ -421,6 +421,8 @@ class QuotaRotatingGeminiClient:
         )
         self._tracker = tracker or GeminiQuotaTracker(redis_client=redis_client)
         self._client_factory = client_factory
+        self._inner_clients_lock = threading.Lock()
+        self._inner_clients: dict[tuple[str, str], GeminiClient] = {}
 
     @property
     def has_configured_keys(self) -> bool:
@@ -429,11 +431,17 @@ class QuotaRotatingGeminiClient:
 
     def _build_inner_client(self, *, api_key: str, model: str) -> GeminiClient:
         if self._client_factory is None:
-            return GoogleGenAIClient(
-                settings=self._settings,
-                api_key=api_key,
-                model=model,
-            )
+            cache_key = (api_key, model)
+            with self._inner_clients_lock:
+                cached = self._inner_clients.get(cache_key)
+                if cached is None:
+                    cached = GoogleGenAIClient(
+                        settings=self._settings,
+                        api_key=api_key,
+                        model=model,
+                    )
+                    self._inner_clients[cache_key] = cached
+                return cached
 
         candidate_kwargs: dict[str, Any] = {
             "settings": self._settings,
@@ -458,6 +466,23 @@ class QuotaRotatingGeminiClient:
             if name in sig.parameters
         }
         return self._client_factory(**filtered_kwargs)
+
+    async def aclose(self) -> None:
+        """Clear cached inner GeminiClient instances and close any implementing aclose()."""
+        with self._inner_clients_lock:
+            clients = list(self._inner_clients.values())
+            self._inner_clients.clear()
+
+        for inner in clients:
+            aclose_fn = getattr(inner, "aclose", None)
+            if callable(aclose_fn):
+                try:
+                    await aclose_fn()
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to close cached inner Gemini client cleanly",
+                        extra={"error_type": type(exc).__name__},
+                    )
 
     async def get_pool_status(self) -> list[GeminiPoolSlotStatusData]:
         """Return read-only masked status for all configured Gemini key slots."""

@@ -6,6 +6,7 @@ import asyncio
 import json
 import math
 import re
+import threading
 import time
 import uuid
 from collections import deque
@@ -24,6 +25,9 @@ from google.genai import types
 from pydantic import BaseModel, Field
 
 logger = get_logger(__name__)
+
+_SDK_CLIENT_CACHE_LOCK = threading.Lock()
+_SDK_CLIENT_CACHE: dict[tuple[str, int], Any] = {}
 
 _MARKDOWN_JSON_FENCE_RE = re.compile(
     r"^\s*```(?:json)?\s*(.*?)\s*```\s*$",
@@ -407,10 +411,30 @@ class GoogleGenAIClient:
                 status_code=503,
             )
         timeout_ms = max(1000, int(round(effective_timeout_seconds * 1000)))
-        return genai.Client(
-            api_key=self._api_key,
-            http_options=types.HttpOptions(timeout=timeout_ms),
-        )
+        cache_key = (cleaned_key, timeout_ms)
+        with _SDK_CLIENT_CACHE_LOCK:
+            cached = _SDK_CLIENT_CACHE.get(cache_key)
+            if cached is None:
+                cached = genai.Client(
+                    api_key=cleaned_key,
+                    http_options=types.HttpOptions(timeout=timeout_ms),
+                )
+                _SDK_CLIENT_CACHE[cache_key] = cached
+            return cached
+
+    async def aclose(self) -> None:
+        """Close an explicitly injected SDK client (shared cached clients close via aclose_cached_sdk_clients)."""
+        if self._sdk_client is not None:
+            sdk_client = self._sdk_client
+            self._sdk_client = None
+            aio = getattr(sdk_client, "aio", None)
+            aio_aclose = getattr(aio, "aclose", None)
+            if callable(aio_aclose):
+                await aio_aclose()
+            else:
+                close_fn = getattr(sdk_client, "close", None)
+                if callable(close_fn):
+                    close_fn()
 
     def _build_generate_config(self, request: GeminiRequest) -> types.GenerateContentConfig:
         config_kwargs: dict[str, Any] = {
@@ -529,6 +553,29 @@ class GoogleGenAIClient:
             ),
             latency_ms=latency_ms,
         )
+
+
+async def aclose_cached_sdk_clients() -> None:
+    """Close and clear all process-cached Google GenAI SDK clients."""
+    with _SDK_CLIENT_CACHE_LOCK:
+        clients = list(_SDK_CLIENT_CACHE.values())
+        _SDK_CLIENT_CACHE.clear()
+
+    for client in clients:
+        try:
+            aio = getattr(client, "aio", None)
+            aio_aclose = getattr(aio, "aclose", None)
+            if callable(aio_aclose):
+                await aio_aclose()
+            else:
+                close_fn = getattr(client, "close", None)
+                if callable(close_fn):
+                    close_fn()
+        except Exception as exc:
+            logger.warning(
+                "Failed to close cached Gemini SDK client cleanly",
+                extra={"error_type": type(exc).__name__},
+            )
 
 
 MockHandlerReturn = GeminiResponse | dict[str, Any] | list[Any] | str | Exception
