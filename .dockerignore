@@ -5,6 +5,7 @@
 .gitignore
 .github
 Documents/
+Error/
 specs/
 .specify/
 
@@ -14,6 +15,8 @@ specs/
 .env
 .env.*
 !.env.example
+.env.render
+render.env.template
 secrets/
 *.pem
 *.key

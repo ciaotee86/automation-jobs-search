@@ -28,8 +28,6 @@ Key invariants:
 ├── backend/              # FastAPI API, arq workers, DB models, domain modules
 ├── apps/dashboard/       # Next.js 15 operator web dashboard
 ├── infra/                # Caddyfile, backup/restore & retention scripts
-├── specs/                # Feature specifications, plan.md, tasks.md, ADRs
-├── Documents/            # Source requirements & architecture reference docs
 ├── pyproject.toml        # Python >=3.12 backend & dev dependencies
 ├── .env.example          # Environment variable template (no real secrets)
 ├── .gitignore
@@ -65,10 +63,3 @@ Key invariants:
    ruff check backend
    mypy backend
    ```
-
-## Specifications & ADRs
-
-- [Feature Specification](specs/001-it-freelance-job-hunter/spec.md)
-- [Implementation Plan](specs/001-it-freelance-job-hunter/plan.md)
-- [Tasks Breakdown](specs/001-it-freelance-job-hunter/tasks.md)
-- [Architecture Decision Records (ADR-001 to ADR-007)](specs/001-it-freelance-job-hunter/adrs/ADR-001-to-007.md)
