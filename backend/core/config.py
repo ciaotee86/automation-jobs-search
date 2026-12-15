@@ -198,7 +198,7 @@ class Settings(BaseSettings):
     )
 
     # CORS
-    allowed_origins: list[str] = Field(
+    allowed_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["http://localhost:3000"],
         validation_alias=AliasChoices("ALLOWED_ORIGINS", "allowed_origins"),
     )
