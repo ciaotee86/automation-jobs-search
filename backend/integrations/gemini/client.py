@@ -591,7 +591,7 @@ class MockGeminiClient:
         responses: Sequence[MockHandlerReturn] | None = None,
         handler: MockHandler | None = None,
         provider_name: str = "gemini",
-        model_name: str = "gemini-2.5-flash",
+        model_name: str = "gemini-3.5-flash-lite",
         default_input_tokens: int = 120,
         default_output_tokens: int = 80,
         default_latency_ms: int = 15,

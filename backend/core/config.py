@@ -127,7 +127,7 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("GEMINI_API_KEYS", "gemini_api_keys"),
     )
     gemini_model: str = Field(
-        default="gemini-2.5-flash", validation_alias=AliasChoices("GEMINI_MODEL", "gemini_model")
+        default="gemini-3.5-flash-lite", validation_alias=AliasChoices("GEMINI_MODEL", "gemini_model")
     )
     gemini_fallback_models: Annotated[list[str], NoDecode] = Field(
         default_factory=list,
