@@ -664,6 +664,7 @@ export const apiClient = {
           method: "POST",
           body: body ?? undefined,
           idempotencyKey: generateIdempotencyKey("scan"),
+          timeoutMs: 120_000,
         }
       );
     },

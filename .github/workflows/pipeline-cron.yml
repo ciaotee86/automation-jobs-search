@@ -5,10 +5,10 @@ on:
   schedule:
     # Tuned to stay within GitHub Free Private repo quota (2,000 min/month):
     # 11 peak + 4 off-peak = 15 runs/day (~450 runs/mo * ~2-3 min = ~900-1,350 min/mo).
-    # Peak hours (13:00-23:59 GMT+7 / 06:00-16:59 UTC): every 60 minutes
-    - cron: "0 6-16 * * *"
-    # Off-peak hours (00:00-12:59 GMT+7 / 17:00-05:59 UTC): every 3 hours
-    - cron: "0 0,3,18,21 * * *"
+    # Peak hours (13:17-23:17 GMT+7 / 06:17-16:17 UTC): every 60 minutes (off top-of-hour :00 spike)
+    - cron: "17 6-16 * * *"
+    # Off-peak hours (00:17-12:17 GMT+7 / 17:17-05:17 UTC): every 3 hours
+    - cron: "17 0,3,18,21 * * *"
 
 concurrency:
   group: pipeline-cron

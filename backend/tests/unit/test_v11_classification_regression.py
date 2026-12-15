@@ -52,7 +52,7 @@ from backend.db.models.enums import (
     SourceHealthStatus,
     SourceType,
 )
-from backend.db.seed import seed_project_first_sources
+from backend.db.seed import seed_all_documented_sources, seed_project_first_sources
 from backend.db.session import get_session_factory
 from backend.integrations.gemini.client import MockGeminiClient
 from backend.integrations.source_adapters import ssrf
@@ -1389,6 +1389,31 @@ class TestV11ContractsShadowActiveSourcesAndApi:
         rows = list((await db_session.execute(select(Source))).scalars().all())
         by_name = {s.name: s for s in rows}
         for expected_name in ("PeoplePerHour", "freelancermap", "Workana", "Guru"):
+            assert expected_name in by_name
+            src = by_name[expected_name]
+            assert src.policy_status == PolicyStatus.PENDING_REVIEW
+            assert src.enabled is False
+
+    async def test_seed_all_documented_sources_registers_six_sources_idempotently(
+        self,
+        db_session: AsyncSession,
+    ) -> None:
+        created_first = await seed_all_documented_sources(db_session)
+        assert created_first == 6
+
+        created_second = await seed_all_documented_sources(db_session)
+        assert created_second == 0
+
+        rows = list((await db_session.execute(select(Source))).scalars().all())
+        by_name = {s.name: s for s in rows}
+        for expected_name in (
+            "PeoplePerHour",
+            "freelancermap",
+            "Workana",
+            "Guru",
+            "RemoteOK",
+            "Remotive",
+        ):
             assert expected_name in by_name
             src = by_name[expected_name]
             assert src.policy_status == PolicyStatus.PENDING_REVIEW

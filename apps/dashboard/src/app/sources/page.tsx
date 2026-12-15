@@ -327,13 +327,17 @@ export default function SourcesPage() {
     setMutatingSourceId(source.id);
     setActionBanner(null);
     try {
-      const runRes = await apiClient.sources.scan(source.id);
+      const runRes = await apiClient.sources.scan(source.id, {
+        page_limit: 25,
+        max_pages: 2,
+      });
       await Promise.all([loadSources(), loadRuns(source.id)]);
       setActionBanner({
         tone: "success",
         message: `Manual scan ${sanitizeText(runRes.data.status)} for "${sanitizeText(source.name)}" (seen: ${runRes.data.records_seen}, created: ${runRes.data.records_created}).`,
       });
     } catch (err) {
+      void Promise.all([loadSources(), loadRuns(source.id)]);
       setActionBanner({
         tone: "danger",
         message:
