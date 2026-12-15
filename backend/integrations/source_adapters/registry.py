@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from backend.core.errors import PolicyViolationError, ValidationFailedError
 from backend.db.models.enums import AccessMethod, PolicyStatus
@@ -44,6 +45,13 @@ def build_adapter_for_source(source: Source) -> SourceAdapter:
     if adapter_name in _ADAPTER_FACTORIES:
         cls = _ADAPTER_FACTORIES[adapter_name]
         return cls(source_id=source.id, base_url=source.base_url, config=cfg)
+
+    if not adapter_name and source.base_url:
+        host = (urlsplit(source.base_url).hostname or "").strip().lower()
+        if host == "remoteok.com" or host.endswith(".remoteok.com") or host == "remoteok.io" or host.endswith(".remoteok.io"):
+            return RemoteOKAdapter(source_id=source.id, base_url=source.base_url, config=cfg)
+        if host == "remotive.com" or host.endswith(".remotive.com") or host == "remotive.io" or host.endswith(".remotive.io"):
+            return RemotiveAdapter(source_id=source.id, base_url=source.base_url, config=cfg)
 
     if source.access_method == AccessMethod.MANUAL_IMPORT or "fixtures" in cfg or "items" in cfg:
         return MockFixtureAdapter(source_id=source.id, base_url=source.base_url, config=cfg)
