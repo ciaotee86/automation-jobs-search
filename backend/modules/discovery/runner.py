@@ -6,18 +6,27 @@ import uuid
 from datetime import timedelta
 from typing import Any
 
+import httpx
 from pydantic import BaseModel, Field
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.config import Settings, get_settings
-from backend.core.errors import AppError, ConflictError
+from backend.core.errors import (
+    AppError,
+    ConflictError,
+    PolicyViolationError,
+    RateLimitError,
+    ValidationFailedError,
+)
 from backend.core.logging import get_logger, redact_string
 from backend.db.base import utc_now
-from backend.db.models import Source, SourceRun
-from backend.db.models.enums import SourceHealthStatus
+from backend.db.models import Job, Source, SourceRun
+from backend.db.models.enums import JobLifecycleStatus, SourceHealthStatus
 from backend.integrations.source_adapters.base import SourceAdapter
 from backend.integrations.source_adapters.mock_fixture import MockFixtureAdapter
 from backend.integrations.source_adapters.ssrf import (
+    SSRFBlockedError,
     validate_outbound_url,
     validate_outbound_url_strict,
 )
@@ -25,10 +34,75 @@ from backend.modules.audit.service import record_audit_event
 from backend.modules.discovery.pipeline import IngestionPipeline
 from backend.modules.discovery.rate_limiter import SourceRateLimiter
 from backend.modules.discovery.raw_store import RawStore
-from backend.modules.discovery.scheduler import SchedulerService
+from backend.modules.discovery.scheduler import (
+    AdaptiveScheduleCalculator,
+    SchedulerService,
+    SourceSignalMetrics,
+)
 from backend.modules.sources.policy import assert_source_scannable
 
 logger = get_logger(__name__)
+
+_TRANSIENT_ERROR_CODES = frozenset(
+    {
+        "RATE_LIMITED",
+        "TIMEOUT",
+        "TIMEOUT_ERROR",
+        "READ_TIMEOUT",
+        "CONNECT_TIMEOUT",
+        "HTTP_429",
+        "HTTP_500",
+        "HTTP_502",
+        "HTTP_503",
+        "HTTP_504",
+        "SERVICE_UNAVAILABLE",
+    }
+)
+_PERMANENT_ERROR_CODES = frozenset(
+    {
+        "POLICY_VIOLATION",
+        "VALIDATION_ERROR",
+        "SSRF_BLOCKED",
+        "CURSOR_LOOP",
+        "HTTP_401",
+        "HTTP_403",
+        "HTTP_404",
+        "UNAUTHORIZED",
+        "FORBIDDEN",
+        "NOT_FOUND",
+    }
+)
+
+
+_QUALIFIED_JOB_STATUSES = frozenset(
+    {
+        JobLifecycleStatus.QUALIFIED,
+        JobLifecycleStatus.DEEP_ANALYSIS_PENDING,
+        JobLifecycleStatus.DEEP_ANALYZED,
+        JobLifecycleStatus.CONTACT_PENDING,
+        JobLifecycleStatus.CONTACT_READY,
+    }
+)
+
+
+def _is_permanent_source_error(err: dict[str, Any]) -> bool:
+    """Classify whether a discovery error represents a permanent source-level failure."""
+    if err.get("item_key") is not None:
+        return False
+
+    http_status = err.get("http_status")
+    if http_status in {401, 403, 404}:
+        return True
+    if http_status == 429 or (isinstance(http_status, int) and 500 <= http_status < 600):
+        return False
+
+    code = str(err.get("error_code") or "").strip().upper()
+    if code in _PERMANENT_ERROR_CODES:
+        return True
+    if code in _TRANSIENT_ERROR_CODES or "TIMEOUT" in code or code.startswith("HTTP_5"):
+        return False
+
+    return err.get("retryable") is False
 
 
 class DiscoveryRunSummary(BaseModel):
@@ -202,7 +276,7 @@ class DiscoveryRunner:
                         else:
                             records_updated += 1
 
-                        await IngestionPipeline.ingest_adapter_item(
+                        ingest_res = await IngestionPipeline.ingest_adapter_item(
                             session,
                             source=source,
                             raw_record=capture.record,
@@ -210,6 +284,10 @@ class DiscoveryRunner:
                             actor_id=actor_id,
                             correlation_id=correlation_id,
                         )
+                        if capture.record in session:
+                            session.expunge(capture.record)
+                        if ingest_res.job in session:
+                            session.expunge(ingest_res.job)
                     except Exception as item_exc:
                         err_code = item_exc.code if isinstance(item_exc, AppError) else type(item_exc).__name__
                         safe_msg = redact_string(
@@ -243,18 +321,45 @@ class DiscoveryRunner:
             raise
         except Exception as exc:
             err_code = exc.code if isinstance(exc, AppError) else type(exc).__name__
+            http_status: int | None = None
+            if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
+                http_status = int(exc.response.status_code)
+                err_code = f"HTTP_{http_status}"
+
+            is_transient = (
+                isinstance(
+                    exc,
+                    (
+                        RateLimitError,
+                        httpx.TimeoutException,
+                        TimeoutError,
+                        httpx.TransportError,
+                    ),
+                )
+                or (http_status is not None and (http_status == 429 or http_status >= 500))
+            )
+            is_permanent = (
+                isinstance(
+                    exc,
+                    (PolicyViolationError, ValidationFailedError, SSRFBlockedError),
+                )
+                or (http_status in {401, 403, 404})
+                or (isinstance(exc, AppError) and not is_transient)
+            )
+            retryable = is_transient and not is_permanent
             safe_exc_msg = redact_string(str(exc), extra_secrets=cfg.iter_secret_values())
             logger.warning(
                 "Source discovery run encountered error",
                 extra={"source_id": str(source.id), "error_code": err_code},
             )
-            errors.append(
-                {
-                    "error_code": err_code,
-                    "message": safe_exc_msg,
-                    "retryable": not isinstance(exc, AppError),
-                }
-            )
+            err_entry: dict[str, Any] = {
+                "error_code": err_code,
+                "message": safe_exc_msg,
+                "retryable": retryable,
+            }
+            if http_status is not None:
+                err_entry["http_status"] = http_status
+            errors.append(err_entry)
         finally:
             if close_adapter:
                 try:
@@ -266,19 +371,27 @@ class DiscoveryRunner:
                     )
 
         finished_at = utc_now()
-        if errors and (records_seen > 0 or records_created > 0 or records_updated > 0):
+        has_permanent_error = any(_is_permanent_source_error(err) for err in errors)
+        auto_disabled = False
+        was_enabled = bool(source.enabled)
+        if has_permanent_error or (
+            errors and records_seen == 0 and records_created == 0 and records_updated == 0
+        ):
+            final_status = "FAILED"
+            source.health_status = SourceHealthStatus.FAILED
+            source.consecutive_failures = int(source.consecutive_failures or 0) + 1
+            if source.consecutive_failures >= 5:
+                source.enabled = False
+                auto_disabled = True
+        elif errors:
             final_status = "PARTIAL_SUCCESS"
             source.health_status = SourceHealthStatus.DEGRADED
             source.last_success_at = finished_at
-        elif errors:
-            final_status = "FAILED"
-            source.health_status = SourceHealthStatus.FAILED
         else:
             final_status = "SUCCESS"
             source.health_status = SourceHealthStatus.HEALTHY
+            source.consecutive_failures = 0
             source.last_success_at = finished_at
-
-        source.next_scan_at = finished_at + timedelta(seconds=int(source.scan_interval_seconds))
 
         run.finished_at = finished_at
         run.status = final_status
@@ -296,6 +409,53 @@ class DiscoveryRunner:
             "errors": errors,
         }
 
+        await session.flush()
+
+        job_rows = (
+            await session.execute(
+                select(Job.lifecycle_status, func.count())
+                .where(Job.primary_source_id == source.id)
+                .group_by(Job.lifecycle_status)
+            )
+        ).all()
+        qualified_count = 0
+        noise_count = 0
+        total_jobs = 0
+        for lc_status, cnt in job_rows:
+            c = int(cnt or 0)
+            total_jobs += c
+            if lc_status in _QUALIFIED_JOB_STATUSES:
+                qualified_count += c
+            elif lc_status == JobLifecycleStatus.REJECTED:
+                noise_count += c
+
+        recent_statuses = (
+            await session.execute(
+                select(SourceRun.status)
+                .where(SourceRun.source_id == source.id)
+                .order_by(SourceRun.started_at.desc())
+                .limit(10)
+            )
+        ).scalars().all()
+        total_runs = len(recent_statuses)
+        error_count = sum(1 for st in recent_statuses if st in {"FAILED", "PARTIAL_SUCCESS"})
+
+        metrics = SourceSignalMetrics(
+            records_seen=max(total_jobs, records_seen),
+            qualified_count=qualified_count,
+            noise_count=noise_count,
+            error_count=error_count,
+            total_runs=max(1, total_runs),
+        )
+        await AdaptiveScheduleCalculator().apply_to_source(
+            session,
+            source,
+            metrics,
+            actor_id=actor_id,
+            correlation_id=correlation_id,
+        )
+
+        source.next_scan_at = finished_at + timedelta(seconds=int(source.scan_interval_seconds))
         await session.flush()
 
         await record_audit_event(
@@ -317,6 +477,25 @@ class DiscoveryRunner:
             reason=f"Source run finished with status {final_status}",
             correlation_id=correlation_id,
         )
+
+        if auto_disabled:
+            await record_audit_event(
+                session,
+                actor_type="SYSTEM",
+                actor_id=actor_id,
+                action="SOURCE_AUTO_DISABLED",
+                entity_type="source",
+                entity_id=str(source.id),
+                before_json={"enabled": was_enabled},
+                after_json={
+                    "enabled": False,
+                    "consecutive_failures": source.consecutive_failures,
+                },
+                reason=(
+                    f"Source automatically disabled after {source.consecutive_failures} consecutive failures."
+                ),
+                correlation_id=correlation_id,
+            )
 
         return DiscoveryRunSummary(
             source_id=source.id,

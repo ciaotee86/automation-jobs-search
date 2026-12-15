@@ -147,7 +147,6 @@ class RawStore:
             async with session.begin_nested():
                 session.add(record)
                 await session.flush()
-            await session.refresh(record)
             return RawCaptureResult(record=record, created=True)
         except IntegrityError:
             if cleaned_external_id is not None:
