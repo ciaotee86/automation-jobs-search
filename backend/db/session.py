@@ -35,8 +35,9 @@ def init_engine(database_url: str, *, echo: bool = False) -> AsyncEngine:
             kwargs["poolclass"] = StaticPool
     else:
         kwargs["pool_pre_ping"] = True
-        kwargs["pool_size"] = 10
-        kwargs["max_overflow"] = 20
+        kwargs["pool_size"] = max(1, int(os.getenv("DB_POOL_SIZE", "5")))
+        kwargs["max_overflow"] = max(0, int(os.getenv("DB_MAX_OVERFLOW", "10")))
+        kwargs["pool_recycle"] = max(30, int(os.getenv("DB_POOL_RECYCLE", "300")))
 
     _engine = create_async_engine(database_url, **kwargs)
     _session_factory = async_sessionmaker(
