@@ -235,9 +235,18 @@ class Settings(BaseSettings):
         ),
     )
 
+    # Cloudflare / Reverse Proxy Trust
+    trust_cloudflare_headers: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("TRUST_CLOUDFLARE_HEADERS", "trust_cloudflare_headers"),
+    )
+
     # Operational Quotas & Retention
     queue_concurrency: int = Field(
         default=4, ge=1, le=64, validation_alias=AliasChoices("QUEUE_CONCURRENCY", "queue_concurrency")
+    )
+    ai_batch_max_jobs: int = Field(
+        default=10, ge=1, le=30, validation_alias=AliasChoices("AI_BATCH_MAX_JOBS", "ai_batch_max_jobs")
     )
     deep_analysis_daily_quota: int = Field(
         default=20, ge=0, le=500, validation_alias=AliasChoices("DEEP_ANALYSIS_DAILY_QUOTA", "deep_analysis_daily_quota")
@@ -247,6 +256,32 @@ class Settings(BaseSettings):
     )
     raw_retention_days: int = Field(
         default=30, ge=1, le=365, validation_alias=AliasChoices("RAW_RETENTION_DAYS", "raw_retention_days")
+    )
+
+    # Worker Tick Feature Toggles
+    worker_enable_discovery: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("WORKER_ENABLE_DISCOVERY", "worker_enable_discovery"),
+    )
+    worker_enable_ai_batch: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("WORKER_ENABLE_AI_BATCH", "worker_enable_ai_batch"),
+    )
+    worker_enable_deep_analysis: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("WORKER_ENABLE_DEEP_ANALYSIS", "worker_enable_deep_analysis"),
+    )
+    worker_enable_reply_sync: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("WORKER_ENABLE_REPLY_SYNC", "worker_enable_reply_sync"),
+    )
+    worker_enable_retention: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("WORKER_ENABLE_RETENTION", "worker_enable_retention"),
+    )
+    worker_enable_dlq_retry: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("WORKER_ENABLE_DLQ_RETRY", "worker_enable_dlq_retry"),
     )
 
     @field_validator("outreach_mode", mode="before")
@@ -273,10 +308,23 @@ class Settings(BaseSettings):
     def _validate_global_pause(cls, value: Any) -> bool:
         return _parse_bool_fail_closed(value, default_on_empty=True, strict_default=True)
 
-    @field_validator("discovery_pause", "ai_pause", "debug", mode="before")
+    @field_validator("discovery_pause", "ai_pause", "debug", "trust_cloudflare_headers", mode="before")
     @classmethod
     def _validate_optional_flags(cls, value: Any) -> bool:
         return _parse_bool_fail_closed(value, default_on_empty=False, strict_default=False)
+
+    @field_validator(
+        "worker_enable_discovery",
+        "worker_enable_ai_batch",
+        "worker_enable_deep_analysis",
+        "worker_enable_reply_sync",
+        "worker_enable_retention",
+        "worker_enable_dlq_retry",
+        mode="before",
+    )
+    @classmethod
+    def _validate_worker_enable_flags(cls, value: Any) -> bool:
+        return _parse_bool_fail_closed(value, default_on_empty=True, strict_default=True)
 
     @field_validator("allowed_origins", mode="before")
     @classmethod

@@ -216,6 +216,35 @@ encrypt_token = encrypt_secret
 decrypt_token = decrypt_secret
 
 
+_RATE_LIMIT_REDIS_LOCK = threading.Lock()
+_RATE_LIMIT_REDIS_CACHE: dict[tuple[str, float, float], Any] = {}
+
+
+def _get_rate_limit_redis_wrapper(redis_url: str) -> Any:
+    """Return a process-cached RedisClientWrapper for login rate-limiting."""
+    from backend.modules.queueing.redis_client import RedisClientWrapper
+
+    cache_key = (redis_url, 0.2, 0.2)
+    with _RATE_LIMIT_REDIS_LOCK:
+        wrapper = _RATE_LIMIT_REDIS_CACHE.get(cache_key)
+        if wrapper is None:
+            wrapper = RedisClientWrapper(redis_url, connect_timeout=0.2, socket_timeout=0.2)
+            _RATE_LIMIT_REDIS_CACHE[cache_key] = wrapper
+        return wrapper
+
+
+async def aclose_rate_limit_redis_clients() -> None:
+    """Close and clear all process-cached RedisClientWrapper instances for rate-limiting."""
+    with _RATE_LIMIT_REDIS_LOCK:
+        wrappers = list(_RATE_LIMIT_REDIS_CACHE.values())
+        _RATE_LIMIT_REDIS_CACHE.clear()
+    for wrapper in wrappers:
+        try:
+            await wrapper.close()
+        except Exception:
+            pass
+
+
 class LoginRateLimiter:
     """Sliding-window failed-login rate limiter backed by Redis with in-memory fallback."""
 
@@ -261,9 +290,7 @@ class LoginRateLimiter:
     async def check_allowed(self, client_key: str, *, redis_url: str | None = None) -> tuple[bool, int]:
         """Return (allowed, retry_after_seconds) for the given client IP/key."""
         if time.monotonic() >= self._redis_down_until and redis_url:
-            from backend.modules.queueing.redis_client import RedisClientWrapper
-
-            wrapper = RedisClientWrapper(redis_url, connect_timeout=0.2, socket_timeout=0.2)
+            wrapper = _get_rate_limit_redis_wrapper(redis_url)
             try:
                 now = time.time()
                 cutoff = now - self.window_seconds
@@ -280,11 +307,6 @@ class LoginRateLimiter:
                 return True, 0
             except (RedisError, OSError, TimeoutError):
                 self._redis_down_until = time.monotonic() + 30.0
-            finally:
-                try:
-                    await wrapper.close()
-                except Exception:
-                    pass
 
         return self._check_memory(client_key)
 
@@ -292,9 +314,7 @@ class LoginRateLimiter:
         """Record a failed authentication attempt in the sliding window."""
         self._record_memory(client_key)
         if time.monotonic() >= self._redis_down_until and redis_url:
-            from backend.modules.queueing.redis_client import RedisClientWrapper
-
-            wrapper = RedisClientWrapper(redis_url, connect_timeout=0.2, socket_timeout=0.2)
+            wrapper = _get_rate_limit_redis_wrapper(redis_url)
             try:
                 now = time.time()
                 cutoff = now - self.window_seconds
@@ -308,28 +328,16 @@ class LoginRateLimiter:
                 await asyncio.wait_for(pipe.execute(), timeout=0.25)
             except (RedisError, OSError, TimeoutError):
                 self._redis_down_until = time.monotonic() + 30.0
-            finally:
-                try:
-                    await wrapper.close()
-                except Exception:
-                    pass
 
     async def reset(self, client_key: str, *, redis_url: str | None = None) -> None:
         """Clear failed login counter on successful authentication."""
         self._clear_memory(client_key)
         if time.monotonic() >= self._redis_down_until and redis_url:
-            from backend.modules.queueing.redis_client import RedisClientWrapper
-
-            wrapper = RedisClientWrapper(redis_url, connect_timeout=0.2, socket_timeout=0.2)
+            wrapper = _get_rate_limit_redis_wrapper(redis_url)
             try:
                 await asyncio.wait_for(wrapper.delete(f"auth:login_fail:{client_key}"), timeout=0.25)
             except (RedisError, OSError, TimeoutError):
                 self._redis_down_until = time.monotonic() + 30.0
-            finally:
-                try:
-                    await wrapper.close()
-                except Exception:
-                    pass
 
 
 class TokenRevocationStore:
