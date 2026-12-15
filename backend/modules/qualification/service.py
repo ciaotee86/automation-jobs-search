@@ -24,6 +24,7 @@ from backend.modules.qualification.scorer import (
     SCORE_VERSION,
     compute_job_score,
 )
+from backend.modules.queueing.priority_queue import PriorityQueueService
 
 
 class QualificationService:
@@ -175,6 +176,14 @@ class QualificationService:
             correlation_id=correlation_id,
         )
 
+        if target_lifecycle == JobLifecycleStatus.QUALIFIED or (
+            job.lifecycle_status == JobLifecycleStatus.QUALIFIED
+            and breakdown.disposition in {Disposition.PRIORITY, Disposition.REVIEW}
+        ):
+            await PriorityQueueService.enqueue_job(
+                session, job, score_snapshot=score_row.total_score
+            )
+
         if commit:
             await session.commit()
             await session.refresh(score_row)
@@ -302,6 +311,14 @@ class QualificationService:
             reason=cleaned_reason,
             correlation_id=correlation_id,
         )
+
+        if (
+            disposition != Disposition.REJECT
+            and job.lifecycle_status == JobLifecycleStatus.QUALIFIED
+        ):
+            await PriorityQueueService.enqueue_job(
+                session, job, score_snapshot=override_row.total_score
+            )
 
         if commit:
             await session.commit()

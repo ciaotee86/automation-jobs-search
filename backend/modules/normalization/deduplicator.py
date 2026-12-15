@@ -233,7 +233,6 @@ class DeduplicationService:
                     session.add(evidence)
 
             await session.flush()
-            await session.refresh(existing)
 
             await record_audit_event(
                 session,
@@ -296,7 +295,6 @@ class DeduplicationService:
             )
             await session.flush()
 
-        await session.refresh(job)
         return DedupeUpsertResult(
             job=job,
             created=True,
@@ -332,7 +330,6 @@ class DeduplicationService:
         duplicate_job.merged_into_job_id = canonical_job.id
         duplicate_job.lifecycle_status = JobLifecycleStatus.ARCHIVED
         await session.flush()
-        await session.refresh(canonical_job)
 
         await record_audit_event(
             session,
