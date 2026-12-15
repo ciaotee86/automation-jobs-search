@@ -22,6 +22,7 @@ from backend.modules.contacts.extractor import (
 )
 from backend.modules.contacts.suppression import SuppressionService, normalize_email
 from backend.modules.contacts.validator import MxResolver, validate_email_syntax_and_mx
+from backend.modules.sources.policy import is_platform_messaging_only_source
 
 
 class ContactService:
@@ -158,6 +159,14 @@ class ContactService:
                 )
 
         now = utc_now()
+        platform_messaging_only = bool(
+            resolved_source is not None
+            and is_platform_messaging_only_source(
+                name=resolved_source.name,
+                base_url=resolved_source.base_url,
+                config_json=resolved_source.config_json,
+            )
+        )
         persisted_contacts: list[Contact] = []
 
         for raw_email, ev_url, ev_text, is_backed, backing_err in candidates_checked:
@@ -186,6 +195,14 @@ class ContactService:
                         method = "suppressed"
                         safe_ev_url = ev_url
                         safe_ev_text = ev_text
+                    elif platform_messaging_only:
+                        status = ContactStatus.PLATFORM_ONLY
+                        method = "platform_messaging_only_policy"
+                        safe_ev_url = ev_url or job.canonical_url
+                        safe_ev_text = (
+                            ev_text
+                            or f"Source enforces platform_messaging_only policy; email {raw_email} not permitted for Gmail outreach."
+                        )
                     else:
                         status = ContactStatus.GMAIL_READY
                         method = val_res.verification_method
@@ -360,6 +377,20 @@ class ContactService:
                     if suppressed:
                         contact.contact_status = ContactStatus.REJECTED
                         contact.verification_method = "suppressed"
+                        contact.verified_at = now
+                    elif (
+                        source is not None
+                        and is_platform_messaging_only_source(
+                            name=source.name,
+                            base_url=source.base_url,
+                            config_json=source.config_json,
+                        )
+                    ):
+                        contact.contact_status = ContactStatus.PLATFORM_ONLY
+                        contact.email_normalized = val_res.email_normalized
+                        contact.evidence_url = ev_check.evidence_url or job.canonical_url
+                        contact.evidence_text = ev_check.evidence_text or contact.evidence_text
+                        contact.verification_method = "platform_messaging_only_policy"
                         contact.verified_at = now
                     else:
                         contact.contact_status = ContactStatus.GMAIL_READY

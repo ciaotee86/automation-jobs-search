@@ -17,7 +17,11 @@ from backend.core.logging import get_logger
 from backend.db.base import utc_now
 from backend.db.models.enums import (
     ContactStatus,
+    DeliveryMode,
     DraftStatus,
+    DurationBucket,
+    EligibilityStatus,
+    EngagementModel,
     HiringStatus,
     JobLifecycleStatus,
     OutreachMode,
@@ -40,7 +44,10 @@ from backend.modules.eligibility.rules import (
     detect_hard_reject_rules,
 )
 from backend.modules.outreach.drafter import find_forbidden_draft_claims
-from backend.modules.sources.policy import is_upwork_source
+from backend.modules.sources.policy import (
+    is_platform_messaging_only_source,
+    is_upwork_source,
+)
 
 logger = get_logger(__name__)
 
@@ -267,10 +274,19 @@ class OutreachPolicyGate:
             else f"Source is missing or policy_status={resolved_source.policy_status.value if resolved_source else 'MISSING'}.",
         )
 
-        # 5. Contact status == GMAIL_READY
+        # 5. Contact status == GMAIL_READY (and source not platform_messaging_only)
+        platform_only_source = bool(
+            resolved_source is not None
+            and is_platform_messaging_only_source(
+                name=resolved_source.name,
+                base_url=resolved_source.base_url,
+                config_json=resolved_source.config_json,
+            )
+        )
         contact_ready = (
             resolved_contact is not None
             and resolved_contact.contact_status == ContactStatus.GMAIL_READY
+            and not platform_only_source
         )
         _add(
             "contact_gmail_ready",
@@ -278,7 +294,11 @@ class OutreachPolicyGate:
             contact_ready,
             None
             if contact_ready
-            else f"Contact status is {resolved_contact.contact_status.value if resolved_contact else 'MISSING'}.",
+            else (
+                "Source enforces platform_messaging_only policy."
+                if platform_only_source
+                else f"Contact status is {resolved_contact.contact_status.value if resolved_contact else 'MISSING'}."
+            ),
         )
 
         # 6. Evidence-backed recipient contact
@@ -343,6 +363,14 @@ class OutreachPolicyGate:
             risk_detail = "Associated job record is missing."
         elif resolved_job.lifecycle_status == JobLifecycleStatus.REJECTED:
             risk_detail = "Job lifecycle status is REJECTED."
+        elif resolved_job.engagement_model == EngagementModel.EMPLOYEE:
+            risk_detail = "Job engagement_model is EMPLOYEE."
+        elif resolved_job.eligibility_status == EligibilityStatus.REJECT:
+            risk_detail = "Job eligibility_status is REJECT."
+        elif resolved_job.delivery_mode in {DeliveryMode.ONSITE, DeliveryMode.HYBRID}:
+            risk_detail = f"Job delivery_mode is {resolved_job.delivery_mode.value}."
+        elif resolved_job.duration_bucket == DurationBucket.OVER_8_WEEKS:
+            risk_detail = "Job duration_bucket is OVER_8_WEEKS."
         elif resolved_job.hiring_status in _CLOSED_HIRING_STATUSES:
             risk_detail = f"Job hiring status is {resolved_job.hiring_status.value}."
         else:
@@ -353,6 +381,11 @@ class OutreachPolicyGate:
                 location_text=resolved_job.location_text,
                 remote_status=resolved_job.remote_status,
                 engagement_type=resolved_job.engagement_type,
+                duration_min_days=resolved_job.duration_min_days,
+                duration_max_days=resolved_job.duration_max_days,
+                duration_bucket=resolved_job.duration_bucket,
+                engagement_model=resolved_job.engagement_model,
+                delivery_mode=resolved_job.delivery_mode,
             )
             if hard_rules:
                 risk_detail = "Hard eligibility reject rule triggered: " + ", ".join(

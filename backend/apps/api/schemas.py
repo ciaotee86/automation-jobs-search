@@ -326,6 +326,15 @@ class JobSummaryData(BaseModel):
     demand_type: str
     remote_status: str
     engagement_type: str
+    engagement_model: str | None = None
+    employment_term: str | None = None
+    delivery_mode: str | None = None
+    scope_type: str | None = None
+    duration_bucket: str | None = None
+    eligibility_status: str | None = None
+    eligibility_reason_codes: list[str] = Field(default_factory=list)
+    classification_confidence: float | None = None
+    classification_reason: str | None = None
     duration_label: str | None = None
     budget_status: str
     budget_label: str | None = None
@@ -721,6 +730,10 @@ class SourceHealthData(BaseModel):
     policy_status: str
     enabled: bool
     health_status: str
+    source_fit_status: str = "UNKNOWN"
+    target_markets: list[str] = Field(default_factory=list)
+    languages: list[str] = Field(default_factory=list)
+    project_types_supported: list[str] = Field(default_factory=list)
     last_attempt_at: str | None = None
     last_success_at: str | None = None
     next_scan_at: str | None = None
@@ -730,5 +743,6 @@ class SourceHealthData(BaseModel):
     qualification_rate_pct: float
     noise_rate_pct: float
     failure_rate_pct: float
+    employee_rejection_rate_pct: float = 0.0
     estimated_cost_usd: float | None = None
     recent_error: str | None = None

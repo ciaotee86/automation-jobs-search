@@ -195,17 +195,31 @@ export type SourcePolicyStatus =
   | "REVIEW_DUE";
 
 export type SourceType =
+  | "PROJECT_MARKETPLACE"
+  | "SHORT_TERM_CONTRACT_BOARD"
+  | "RFP_RFQ"
+  | "COMPANY_PROJECT_PAGE"
+  | "COMMUNITY"
+  | "OTHER"
   | "MARKETPLACE"
   | "JOB_BOARD"
-  | "COMMUNITY"
   | "COMPANY_SITE"
   | "RFP";
 
 export type AccessMethod =
+  | "AUTHORIZED_ALERT"
   | "OFFICIAL_API"
   | "RSS"
-  | "PUBLIC_WEB"
-  | "MANUAL_IMPORT";
+  | "PUBLIC_WEB_APPROVED"
+  | "MANUAL_IMPORT"
+  | "MOCK_FIXTURE"
+  | "PUBLIC_WEB";
+
+export type SourceFitStatus =
+  | "UNKNOWN"
+  | "HIGH_FIT"
+  | "LOW_FIT"
+  | "EMPLOYMENT_HEAVY";
 
 export type SourceHealthStatus = "HEALTHY" | "DEGRADED" | "FAILED" | "PAUSED";
 
@@ -217,6 +231,10 @@ export interface SourceHealthItem {
   policy_status: SourcePolicyStatus;
   enabled: boolean;
   health_status: SourceHealthStatus | string;
+  source_fit_status?: SourceFitStatus | string;
+  target_markets?: string[];
+  languages?: string[];
+  project_types_supported?: string[];
   last_attempt_at?: string | null;
   last_success_at?: string | null;
   next_scan_at?: string | null;
@@ -226,6 +244,7 @@ export interface SourceHealthItem {
   qualification_rate_pct: number;
   noise_rate_pct: number;
   failure_rate_pct: number;
+  employee_rejection_rate_pct?: number | null;
   estimated_cost_usd?: number | null;
   recent_error?: string | null;
 }
@@ -274,6 +293,15 @@ export interface JobSummary {
   demand_type: DemandType | string;
   remote_status: RemoteStatus | string;
   engagement_type: EngagementType | string;
+  engagement_model?: string | null;
+  employment_term?: string | null;
+  delivery_mode?: string | null;
+  scope_type?: string | null;
+  duration_bucket?: string | null;
+  eligibility_status?: string | null;
+  eligibility_reason_codes?: string[];
+  classification_confidence?: number | null;
+  classification_reason?: string | null;
   duration_label?: string | null;
   budget_status: BudgetStatus | string;
   budget_label?: string | null;
@@ -294,6 +322,9 @@ export interface JobListFilters {
   country?: string;
   remote_status?: string;
   engagement_type?: string;
+  engagement_model?: string;
+  eligibility_status?: string;
+  duration_bucket?: string;
   contact_status?: string;
   source_id?: string;
   min_score?: number | string;
@@ -335,10 +366,22 @@ export interface AnalysisRiskItem {
 export interface InitialBatchAnalysisResult {
   job_id?: string;
   demand_type?: DemandType | string;
+  scope_summary?: string;
   required_skills?: RequiredSkillItem[];
   deliverables?: string[];
   engagement_type?: EngagementType | string;
   remote_status?: RemoteStatus | string;
+  engagement_model?: string;
+  employment_term?: string;
+  delivery_mode?: string;
+  scope_type?: string;
+  duration_bucket?: string;
+  freelance_evidence?: string[];
+  employment_evidence?: string[];
+  onsite_travel_evidence?: string[];
+  location_evidence?: string[];
+  ongoing_responsibilities?: string[];
+  classification_reason?: string;
   capability_matches?: CapabilityMatchItem[];
   risks?: AnalysisRiskItem[];
   missing_information?: string[];
@@ -477,9 +520,14 @@ export interface SourceRecord {
   last_success_at?: string | null;
   next_scan_at?: string | null;
   health_status: SourceHealthStatus | string;
+  source_fit_status?: SourceFitStatus | string;
+  target_markets?: string[];
+  languages?: string[];
+  project_types_supported?: string[];
   qualification_rate_pct?: number | null;
   noise_rate_pct?: number | null;
   failure_rate_pct?: number | null;
+  employee_rejection_rate_pct?: number | null;
   config_json?: Record<string, unknown>;
 }
 
@@ -491,6 +539,26 @@ export interface SourceCreateInput {
   scan_interval_seconds: number;
   rate_limit_rpm?: number | null;
   policy_evidence_url?: string;
+  target_markets?: string[];
+  languages?: string[];
+  project_types_supported?: string[];
+}
+
+export interface SourceUpdateInput {
+  name?: string;
+  source_type?: SourceType | string;
+  base_url?: string;
+  access_method?: AccessMethod | string;
+  scan_interval_seconds?: number;
+  rate_limit_rpm?: number | null;
+  policy_evidence_url?: string | null;
+  enabled?: boolean;
+  source_fit_status?: SourceFitStatus | string;
+  target_markets?: string[];
+  languages?: string[];
+  project_types_supported?: string[];
+  config_json?: Record<string, unknown>;
+  reason?: string;
 }
 
 export interface SourceApproveInput {

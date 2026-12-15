@@ -33,6 +33,7 @@ from backend.db.base import (
 from backend.db.models.enums import (
     AccessMethod,
     PolicyStatus,
+    SourceFitStatus,
     SourceHealthStatus,
     SourceType,
 )
@@ -120,6 +121,30 @@ class Source(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=False,
         default=0,
         server_default="0",
+    )
+    source_fit_status: Mapped[SourceFitStatus] = mapped_column(
+        str_enum(SourceFitStatus, length=32),
+        nullable=False,
+        default=SourceFitStatus.UNKNOWN,
+        server_default=SourceFitStatus.UNKNOWN.value,
+    )
+    target_markets_json: Mapped[list[str]] = mapped_column(
+        JSONType,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'"),
+    )
+    languages_json: Mapped[list[str]] = mapped_column(
+        JSONType,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'"),
+    )
+    project_types_json: Mapped[list[str]] = mapped_column(
+        JSONType,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'"),
     )
     config_json: Mapped[dict[str, Any]] = mapped_column(
         JSONType,

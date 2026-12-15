@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 from backend.core.errors import PolicyViolationError, ValidationFailedError
 from backend.db.models.enums import AccessMethod, PolicyStatus
+from backend.integrations.source_adapters.authorized_alert import AuthorizedAlertAdapter
 from backend.integrations.source_adapters.base import SourceAdapter
 from backend.integrations.source_adapters.mock_fixture import MockFixtureAdapter
 from backend.integrations.source_adapters.remoteok import RemoteOKAdapter
@@ -16,6 +17,7 @@ if TYPE_CHECKING:
     from backend.db.models import Source
 
 _ADAPTER_FACTORIES: dict[str, type[SourceAdapter]] = {
+    "authorized_alert": AuthorizedAlertAdapter,
     "mock_fixture": MockFixtureAdapter,
     "remoteok": RemoteOKAdapter,
     "remotive": RemotiveAdapter,
@@ -52,6 +54,9 @@ def build_adapter_for_source(source: Source) -> SourceAdapter:
             return RemoteOKAdapter(source_id=source.id, base_url=source.base_url, config=cfg)
         if host == "remotive.com" or host.endswith(".remotive.com") or host == "remotive.io" or host.endswith(".remotive.io"):
             return RemotiveAdapter(source_id=source.id, base_url=source.base_url, config=cfg)
+
+    if source.access_method == AccessMethod.AUTHORIZED_ALERT:
+        return AuthorizedAlertAdapter(source_id=source.id, base_url=source.base_url, config=cfg)
 
     if source.access_method == AccessMethod.MANUAL_IMPORT or "fixtures" in cfg or "items" in cfg:
         return MockFixtureAdapter(source_id=source.id, base_url=source.base_url, config=cfg)

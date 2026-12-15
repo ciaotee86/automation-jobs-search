@@ -6,9 +6,15 @@ import json
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any, Literal
 
 from backend.core.errors import ValidationFailedError
 from backend.modules.analysis.schemas import MAX_BATCH_JOBS, JobAnalysisInputItem
+
+DEFAULT_OUTPUT_TOKENS_PER_JOB_V1 = 450
+DEFAULT_OUTPUT_TOKENS_PER_JOB_V2 = 750
+DEFAULT_SYSTEM_OVERHEAD_TOKENS_V1 = 2_000
+DEFAULT_SYSTEM_OVERHEAD_TOKENS_V2 = 2_500
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,12 +35,15 @@ class DynamicBatcher:
         max_jobs: int = MAX_BATCH_JOBS,
         max_input_tokens: int = 24_000,
         max_output_tokens: int = 16_000,
-        system_overhead_tokens: int = 2_000,
+        system_overhead_tokens: int | None = None,
         safety_margin_tokens: int = 2_000,
-        estimated_output_tokens_per_job: int = 450,
+        estimated_output_tokens_per_job: int | None = None,
         per_job_overhead_tokens: int = 60,
         chars_per_token: float = 3.5,
+        schema_version: Literal["v1", "v2"] = "v1",
     ) -> None:
+        if schema_version not in ("v1", "v2"):
+            raise ValueError(f"Unsupported schema_version: {schema_version!r}")
         if max_jobs < 1 or max_jobs > MAX_BATCH_JOBS:
             raise ValueError(f"max_jobs must be between 1 and {MAX_BATCH_JOBS}, got {max_jobs}.")
         if max_input_tokens <= 0 or max_output_tokens <= 0:
@@ -42,14 +51,43 @@ class DynamicBatcher:
         if chars_per_token <= 0:
             raise ValueError("chars_per_token must be positive.")
 
+        resolved_system_overhead = (
+            system_overhead_tokens
+            if system_overhead_tokens is not None
+            else (
+                DEFAULT_SYSTEM_OVERHEAD_TOKENS_V2
+                if schema_version == "v2"
+                else DEFAULT_SYSTEM_OVERHEAD_TOKENS_V1
+            )
+        )
+        resolved_output_per_job = (
+            estimated_output_tokens_per_job
+            if estimated_output_tokens_per_job is not None
+            else (
+                DEFAULT_OUTPUT_TOKENS_PER_JOB_V2
+                if schema_version == "v2"
+                else DEFAULT_OUTPUT_TOKENS_PER_JOB_V1
+            )
+        )
+
+        self.schema_version = schema_version
         self.max_jobs = max_jobs
         self.max_input_tokens = max_input_tokens
         self.max_output_tokens = max_output_tokens
-        self.system_overhead_tokens = max(0, system_overhead_tokens)
+        self.system_overhead_tokens = max(0, resolved_system_overhead)
         self.safety_margin_tokens = max(0, safety_margin_tokens)
-        self.estimated_output_tokens_per_job = max(1, estimated_output_tokens_per_job)
+        self.estimated_output_tokens_per_job = max(1, resolved_output_per_job)
         self.per_job_overhead_tokens = max(0, per_job_overhead_tokens)
         self.chars_per_token = float(chars_per_token)
+
+    @classmethod
+    def for_schema_version(
+        cls,
+        schema_version: Literal["v1", "v2"] = "v1",
+        **kwargs: Any,
+    ) -> DynamicBatcher:
+        """Create a DynamicBatcher calibrated for the target analysis schema version."""
+        return cls(schema_version=schema_version, **kwargs)
 
     @property
     def effective_input_budget(self) -> int:
@@ -79,6 +117,7 @@ class DynamicBatcher:
         jobs: Sequence[JobAnalysisInputItem],
         *,
         extra_context_tokens: int = 0,
+        estimated_output_tokens_per_job: int | None = None,
     ) -> list[PlannedBatch]:
         """Partition jobs into batches bounded by <= max_jobs and token budgets."""
         if not jobs:
@@ -97,6 +136,11 @@ class DynamicBatcher:
         available_input_budget = max(
             500, self.effective_input_budget - max(0, extra_context_tokens)
         )
+        per_job_output_tokens = (
+            max(1, estimated_output_tokens_per_job)
+            if estimated_output_tokens_per_job is not None
+            else self.estimated_output_tokens_per_job
+        )
         batches: list[PlannedBatch] = []
 
         current_jobs: list[JobAnalysisInputItem] = []
@@ -105,7 +149,7 @@ class DynamicBatcher:
 
         for job in jobs:
             job_input_tokens = self.estimate_job_tokens(job)
-            job_output_tokens = self.estimated_output_tokens_per_job
+            job_output_tokens = per_job_output_tokens
 
             exceeds_count = len(current_jobs) >= self.max_jobs
             exceeds_input = (
@@ -149,9 +193,14 @@ class DynamicBatcher:
         jobs: Sequence[JobAnalysisInputItem],
         *,
         extra_context_tokens: int = 0,
+        estimated_output_tokens_per_job: int | None = None,
     ) -> list[list[JobAnalysisInputItem]]:
         """Return batches as plain lists of JobAnalysisInputItem."""
         return [
             planned.jobs
-            for planned in self.plan_batches(jobs, extra_context_tokens=extra_context_tokens)
+            for planned in self.plan_batches(
+                jobs,
+                extra_context_tokens=extra_context_tokens,
+                estimated_output_tokens_per_job=estimated_output_tokens_per_job,
+            )
         ]

@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.config import Settings, get_settings
 from backend.db.base import utc_now
-from backend.db.models.enums import AnalysisKind, JobLifecycleStatus
+from backend.db.models.enums import AnalysisKind, DemandType, JobLifecycleStatus
 from backend.db.models.job import Job, JobAnalysis, JobScore, PriorityQueueItem
 from backend.db.models.operations import SystemSetting
 from backend.db.models.source import Source
@@ -116,11 +116,27 @@ class PriorityQueueService:
 
     @staticmethod
     async def rerank_queue(session: AsyncSession) -> list[PriorityQueueItem]:
-        """Recompute deterministic 1..N priority_rank across active QUEUED items."""
-        stmt = select(PriorityQueueItem).where(PriorityQueueItem.status == "QUEUED")
-        queued_items = list((await session.execute(stmt)).scalars().all())
+        """Recompute deterministic 1..N priority_rank across active QUEUED items (ACTIVE before POTENTIAL)."""
+        stmt = (
+            select(PriorityQueueItem, Job.demand_type)
+            .join(Job, PriorityQueueItem.job_id == Job.id)
+            .where(PriorityQueueItem.status == "QUEUED")
+        )
+        rows = (await session.execute(stmt)).all()
 
-        def _sort_key(item: PriorityQueueItem) -> tuple[Any, ...]:
+        _demand_rank = {
+            DemandType.ACTIVE: 0,
+            DemandType.POTENTIAL: 1,
+            DemandType.UNKNOWN: 2,
+        }
+
+        def _sort_key(row: tuple[PriorityQueueItem, DemandType]) -> tuple[Any, ...]:
+            item, demand_type = row
+            if not isinstance(demand_type, DemandType):
+                try:
+                    demand_type = DemandType(str(demand_type))
+                except ValueError:
+                    demand_type = DemandType.UNKNOWN
             freshness = item.freshness_at
             if freshness is not None:
                 if freshness.tzinfo is None:
@@ -131,6 +147,7 @@ class PriorityQueueService:
             created = item.created_at
             created_ts = created.timestamp() if created is not None else 0.0
             return (
+                _demand_rank.get(demand_type, 2),
                 -Decimal(item.score_snapshot),
                 -Decimal(item.evidence_confidence),
                 -freshness_ts,
@@ -138,9 +155,11 @@ class PriorityQueueService:
                 str(item.job_id),
             )
 
-        queued_items.sort(key=_sort_key)
-        for idx, item in enumerate(queued_items, start=1):
+        rows.sort(key=_sort_key)
+        queued_items: list[PriorityQueueItem] = []
+        for idx, (item, _) in enumerate(rows, start=1):
             item.priority_rank = idx
+            queued_items.append(item)
         await session.flush()
         return queued_items
 

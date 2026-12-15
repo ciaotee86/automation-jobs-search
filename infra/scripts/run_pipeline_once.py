@@ -12,6 +12,17 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from redis.exceptions import (  # noqa: E402
+    ConnectionError as RedisConnectionError,
+    TimeoutError as RedisTimeoutError,
+)
+from sqlalchemy.exc import (  # noqa: E402
+    DisconnectionError,
+    InterfaceError,
+    OperationalError,
+    TimeoutError as SQLAlchemyTimeoutError,
+)
+
 from backend.apps.worker.main import (  # noqa: E402
     run_ai_batch_tick,
     run_deep_analysis_tick,
@@ -33,6 +44,17 @@ from backend.modules.queueing.redis_client import RedisClientWrapper  # noqa: E4
 from infra.scripts.run_scheduler import _ingest_pending_raw_records  # noqa: E402
 
 logger = get_logger(__name__)
+
+# Infrastructure errors indicate DB/Redis outage or execution timeout and must exit non-zero.
+INFRASTRUCTURE_ERRORS: tuple[type[BaseException], ...] = (
+    OperationalError,
+    InterfaceError,
+    DisconnectionError,
+    SQLAlchemyTimeoutError,
+    RedisConnectionError,
+    RedisTimeoutError,
+    asyncio.TimeoutError,
+)
 
 
 async def _build_optional_redis_wrapper(redis_url: str) -> RedisClientWrapper | None:
@@ -88,7 +110,8 @@ async def run_once() -> int:
         ("retention_cleanup", lambda: run_retention_cleanup_tick(ctx)),
     ]
 
-    failures = 0
+    infra_failures = 0
+    soft_failures = 0
     try:
         for stage_name, stage_fn in stages:
             try:
@@ -97,10 +120,16 @@ async def run_once() -> int:
                     "Pipeline stage completed",
                     extra={"stage": stage_name, "result": result},
                 )
-            except Exception as exc:
-                failures += 1
+            except INFRASTRUCTURE_ERRORS as exc:
+                infra_failures += 1
                 logger.exception(
-                    "Pipeline stage failed",
+                    "Pipeline stage infrastructure failure",
+                    extra={"stage": stage_name, "error_type": type(exc).__name__},
+                )
+            except Exception as exc:
+                soft_failures += 1
+                logger.warning(
+                    "Pipeline stage soft failure",
                     extra={"stage": stage_name, "error_type": type(exc).__name__},
                 )
     finally:
@@ -113,7 +142,13 @@ async def run_once() -> int:
         await dispose_engine()
         clear_log_context(tokens)
 
-    return 1 if failures > 0 else 0
+    if soft_failures > 0:
+        logger.warning(
+            "Pipeline completed with soft stage failures",
+            extra={"soft_failures": soft_failures, "infra_failures": infra_failures},
+        )
+
+    return 1 if infra_failures > 0 else 0
 
 
 if __name__ == "__main__":

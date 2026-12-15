@@ -1233,8 +1233,9 @@ class TestGap01RemoteOkAndRemotiveAdapters:
             assert page1.next_cursor == "2"
             assert page1.items[1].source_url == "https://remoteok.com/remote-jobs/102"
             assert page1.items[1].metadata["company"] == "Acme"
-            assert page1.items[1].metadata["budget_min"] == 80000.0
-            assert page1.items[1].metadata["budget_currency"] == "USD"
+            assert page1.items[1].metadata["annual_salary_min"] == 80000.0
+            assert page1.items[1].metadata["salary_currency"] == "USD"
+            assert "budget_min" not in page1.items[1].metadata
 
             page2 = await adapter.fetch_page(cursor=page1.next_cursor, limit=2)
             assert [it.source_key for it in page2.items] == ["103"]

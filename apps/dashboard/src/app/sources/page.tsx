@@ -45,6 +45,22 @@ function healthTone(status: string): BadgeTone {
   return "neutral";
 }
 
+function fitTone(status: string | null | undefined): BadgeTone {
+  const upper = (status || "UNKNOWN").toUpperCase();
+  if (upper === "HIGH_FIT") return "success";
+  if (upper === "LOW_FIT") return "warning";
+  if (upper === "EMPLOYMENT_HEAVY") return "danger";
+  return "neutral";
+}
+
+function parseCsvList(raw: string): string[] | undefined {
+  const items = raw
+    .split(",")
+    .map((v) => v.trim())
+    .filter(Boolean);
+  return items.length > 0 ? items : undefined;
+}
+
 function runStatusTone(status: string): BadgeTone {
   const upper = status.toUpperCase();
   if (upper === "SUCCESS") return "success";
@@ -83,12 +99,15 @@ export default function SourcesPage() {
   // Add Source Drawer/Form state
   const [showAddForm, setShowAddForm] = useState(false);
   const [newName, setNewName] = useState("");
-  const [newType, setNewType] = useState<SourceType>("JOB_BOARD");
+  const [newType, setNewType] = useState<SourceType>("PROJECT_MARKETPLACE");
   const [newUrl, setNewUrl] = useState("");
-  const [newMethod, setNewMethod] = useState<AccessMethod>("RSS");
+  const [newMethod, setNewMethod] = useState<AccessMethod>("AUTHORIZED_ALERT");
   const [newInterval, setNewInterval] = useState(3600);
   const [newRateLimit, setNewRateLimit] = useState(10);
   const [newEvidenceUrl, setNewEvidenceUrl] = useState("");
+  const [newTargetMarkets, setNewTargetMarkets] = useState("");
+  const [newLanguages, setNewLanguages] = useState("");
+  const [newProjectTypes, setNewProjectTypes] = useState("");
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
@@ -198,11 +217,17 @@ export default function SourcesPage() {
         scan_interval_seconds: Math.max(60, Number(newInterval) || 3600),
         rate_limit_rpm: Math.max(1, Number(newRateLimit) || 10),
         policy_evidence_url: newEvidenceUrl.trim() || undefined,
+        target_markets: parseCsvList(newTargetMarkets),
+        languages: parseCsvList(newLanguages),
+        project_types_supported: parseCsvList(newProjectTypes),
       });
       setShowAddForm(false);
       setNewName("");
       setNewUrl("");
       setNewEvidenceUrl("");
+      setNewTargetMarkets("");
+      setNewLanguages("");
+      setNewProjectTypes("");
       setSelectedId(res.data.id);
       await loadSources();
       setActionBanner({
@@ -447,6 +472,39 @@ export default function SourcesPage() {
             </StatusBadge>
           </div>
 
+          <div
+            role="note"
+            className="flex items-start gap-2.5 rounded-sm border border-warning/40 bg-warning-soft/50 p-3 text-xs text-ink"
+          >
+            <IconShieldLock
+              size={16}
+              className="mt-0.5 shrink-0 text-warning"
+            />
+            <div className="space-y-1">
+              <p className="font-semibold text-warning">
+                Compliance &amp; Project-Relevance Rules (Doc 06 §5)
+              </p>
+              <ul className="list-disc space-y-0.5 pl-4 text-ink">
+                <li>
+                  <strong>Adding a source does NOT approve it:</strong> every
+                  new channel enters <code className="t-mono">PENDING_REVIEW</code>{" "}
+                  with scanning disabled until explicit policy approval.
+                </li>
+                <li>
+                  <strong>RSS or API access does NOT grant permission:</strong>{" "}
+                  both the Terms of Service / API authorization and the intended
+                  access method must be reviewed first.
+                </li>
+                <li>
+                  <strong>Short-term freelance projects only:</strong> register
+                  channels that yield bounded freelance projects rather than broad
+                  employee job feeds; source fit is evaluated after a controlled
+                  pilot.
+                </li>
+              </ul>
+            </div>
+          </div>
+
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <div>
               <label htmlFor="src-name" className="t-caption mb-1 block">
@@ -458,7 +516,7 @@ export default function SourcesPage() {
                 required
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
-                placeholder="e.g. WeWorkRemotely RSS"
+                placeholder="e.g. PeoplePerHour Alerts / freelancermap"
                 className="input-field"
               />
             </div>
@@ -473,11 +531,18 @@ export default function SourcesPage() {
                 onChange={(e) => setNewType(e.target.value as SourceType)}
                 className="input-field"
               >
-                <option value="JOB_BOARD">JOB_BOARD</option>
-                <option value="MARKETPLACE">MARKETPLACE</option>
+                <option value="PROJECT_MARKETPLACE">PROJECT_MARKETPLACE</option>
+                <option value="SHORT_TERM_CONTRACT_BOARD">SHORT_TERM_CONTRACT_BOARD</option>
+                <option value="RFP_RFQ">RFP_RFQ</option>
+                <option value="COMPANY_PROJECT_PAGE">COMPANY_PROJECT_PAGE</option>
                 <option value="COMMUNITY">COMMUNITY</option>
-                <option value="COMPANY_SITE">COMPANY_SITE</option>
-                <option value="RFP">RFP</option>
+                <option value="OTHER">OTHER</option>
+                <option value="MARKETPLACE">MARKETPLACE (Legacy)</option>
+                <option value="COMPANY_SITE">COMPANY_SITE (Legacy)</option>
+                <option value="RFP">RFP (Legacy)</option>
+                <option value="JOB_BOARD">
+                  JOB_BOARD (Legacy — avoid broad employee feeds)
+                </option>
               </select>
             </div>
 
@@ -491,10 +556,13 @@ export default function SourcesPage() {
                 onChange={(e) => setNewMethod(e.target.value as AccessMethod)}
                 className="input-field"
               >
-                <option value="RSS">RSS</option>
+                <option value="AUTHORIZED_ALERT">AUTHORIZED_ALERT</option>
                 <option value="OFFICIAL_API">OFFICIAL_API</option>
-                <option value="PUBLIC_WEB">PUBLIC_WEB</option>
+                <option value="RSS">RSS</option>
+                <option value="PUBLIC_WEB_APPROVED">PUBLIC_WEB_APPROVED</option>
                 <option value="MANUAL_IMPORT">MANUAL_IMPORT</option>
+                <option value="MOCK_FIXTURE">MOCK_FIXTURE</option>
+                <option value="PUBLIC_WEB">PUBLIC_WEB (Legacy)</option>
               </select>
             </div>
 
@@ -508,7 +576,7 @@ export default function SourcesPage() {
                 required
                 value={newUrl}
                 onChange={(e) => setNewUrl(e.target.value)}
-                placeholder="https://example.com/jobs.rss"
+                placeholder="https://www.freelancermap.com/projects"
                 className="input-field t-mono"
               />
             </div>
@@ -522,7 +590,7 @@ export default function SourcesPage() {
                 type="url"
                 value={newEvidenceUrl}
                 onChange={(e) => setNewEvidenceUrl(e.target.value)}
-                placeholder="https://example.com/terms"
+                placeholder="https://www.freelancermap.com/terms"
                 className="input-field t-mono"
               />
             </div>
@@ -551,6 +619,48 @@ export default function SourcesPage() {
                 min={1}
                 value={newRateLimit}
                 onChange={(e) => setNewRateLimit(Number(e.target.value))}
+                className="input-field t-mono"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="src-markets" className="t-caption mb-1 block">
+                Target Markets (optional, CSV)
+              </label>
+              <input
+                id="src-markets"
+                type="text"
+                value={newTargetMarkets}
+                onChange={(e) => setNewTargetMarkets(e.target.value)}
+                placeholder="e.g. US, DE, GLOBAL"
+                className="input-field t-mono"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="src-languages" className="t-caption mb-1 block">
+                Languages (optional, CSV)
+              </label>
+              <input
+                id="src-languages"
+                type="text"
+                value={newLanguages}
+                onChange={(e) => setNewLanguages(e.target.value)}
+                placeholder="e.g. en, vi"
+                className="input-field t-mono"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label htmlFor="src-project-types" className="t-caption mb-1 block">
+                Project Types Supported (optional, CSV)
+              </label>
+              <input
+                id="src-project-types"
+                type="text"
+                value={newProjectTypes}
+                onChange={(e) => setNewProjectTypes(e.target.value)}
+                placeholder="e.g. fixed_price, short_term_sprint, rfp_deliverable"
                 className="input-field t-mono"
               />
             </div>
@@ -626,6 +736,7 @@ export default function SourcesPage() {
                     <th className="px-3 py-2.5 font-medium">Source</th>
                     <th className="px-2.5 py-2.5 font-medium">Method</th>
                     <th className="px-2.5 py-2.5 font-medium">Policy</th>
+                    <th className="px-2.5 py-2.5 font-medium">Project Fit</th>
                     <th className="px-2.5 py-2.5 font-medium">State</th>
                     <th className="px-2.5 py-2.5 font-medium">Health</th>
                     <th className="px-2.5 py-2.5 text-right font-medium">
@@ -646,6 +757,13 @@ export default function SourcesPage() {
                       src.noise_rate_pct ?? health?.noise_rate_pct;
                     const failureRate =
                       src.failure_rate_pct ?? health?.failure_rate_pct;
+                    const fitStatus =
+                      src.source_fit_status ??
+                      health?.source_fit_status ??
+                      "UNKNOWN";
+                    const empRejRate =
+                      src.employee_rejection_rate_pct ??
+                      health?.employee_rejection_rate_pct;
                     return (
                       <tr
                         key={src.id}
@@ -671,6 +789,14 @@ export default function SourcesPage() {
                           <StatusBadge tone={policyTone(src.policy_status)} mono>
                             {sanitizeText(src.policy_status)}
                           </StatusBadge>
+                        </td>
+                        <td className="px-2.5 py-2.5">
+                          <StatusBadge tone={fitTone(fitStatus)} mono>
+                            {sanitizeText(fitStatus)}
+                          </StatusBadge>
+                          <div className="mt-0.5 font-mono text-[11px] text-muted">
+                            emp rej: {formatRatePct(empRejRate)}
+                          </div>
                         </td>
                         <td className="px-2.5 py-2.5">
                           <StatusBadge
@@ -729,12 +855,29 @@ export default function SourcesPage() {
                         {sanitizeText(selectedSource.base_url)}
                       </p>
                     </div>
-                    <StatusBadge
-                      tone={policyTone(selectedSource.policy_status)}
-                      mono
-                    >
-                      {sanitizeText(selectedSource.policy_status)}
-                    </StatusBadge>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <StatusBadge
+                        tone={policyTone(selectedSource.policy_status)}
+                        mono
+                      >
+                        {sanitizeText(selectedSource.policy_status)}
+                      </StatusBadge>
+                      <StatusBadge
+                        tone={fitTone(
+                          selectedSource.source_fit_status ??
+                            healthBySourceId[selectedSource.id]?.source_fit_status
+                        )}
+                        mono
+                      >
+                        FIT:{" "}
+                        {sanitizeText(
+                          selectedSource.source_fit_status ??
+                            healthBySourceId[selectedSource.id]
+                              ?.source_fit_status ??
+                            "UNKNOWN"
+                        )}
+                      </StatusBadge>
+                    </div>
                   </div>
 
                   {selectedSource.policy_status !== "APPROVED" ? (
@@ -803,27 +946,77 @@ export default function SourcesPage() {
                     const failureRate =
                       selectedSource.failure_rate_pct ??
                       selectedHealth?.failure_rate_pct;
+                    const empRejRate =
+                      selectedSource.employee_rejection_rate_pct ??
+                      selectedHealth?.employee_rejection_rate_pct;
+                    const markets = selectedSource.target_markets?.length
+                      ? selectedSource.target_markets
+                      : selectedHealth?.target_markets;
+                    const langs = selectedSource.languages?.length
+                      ? selectedSource.languages
+                      : selectedHealth?.languages;
+                    const projTypes = selectedSource.project_types_supported?.length
+                      ? selectedSource.project_types_supported
+                      : selectedHealth?.project_types_supported;
                     return (
-                      <dl className="mt-3 grid grid-cols-3 gap-2 border-t border-border pt-3 text-xs">
-                        <div className="panel-muted p-2">
-                          <dt className="t-caption">Qualification</dt>
-                          <dd className="t-mono mt-0.5 font-semibold text-primary">
-                            {formatRatePct(qualRate)}
-                          </dd>
-                        </div>
-                        <div className="panel-muted p-2">
-                          <dt className="t-caption">Noise Rate</dt>
-                          <dd className="t-mono mt-0.5 font-semibold text-ink">
-                            {formatRatePct(noiseRate)}
-                          </dd>
-                        </div>
-                        <div className="panel-muted p-2">
-                          <dt className="t-caption">Failure Rate</dt>
-                          <dd className="t-mono mt-0.5 font-semibold text-danger">
-                            {formatRatePct(failureRate)}
-                          </dd>
-                        </div>
-                      </dl>
+                      <>
+                        <dl className="mt-3 grid grid-cols-2 gap-2 border-t border-border pt-3 text-xs sm:grid-cols-4">
+                          <div className="panel-muted p-2">
+                            <dt className="t-caption">Qualification</dt>
+                            <dd className="t-mono mt-0.5 font-semibold text-primary">
+                              {formatRatePct(qualRate)}
+                            </dd>
+                          </div>
+                          <div className="panel-muted p-2">
+                            <dt className="t-caption">Noise Rate</dt>
+                            <dd className="t-mono mt-0.5 font-semibold text-ink">
+                              {formatRatePct(noiseRate)}
+                            </dd>
+                          </div>
+                          <div className="panel-muted p-2">
+                            <dt className="t-caption">Failure Rate</dt>
+                            <dd className="t-mono mt-0.5 font-semibold text-danger">
+                              {formatRatePct(failureRate)}
+                            </dd>
+                          </div>
+                          <div className="panel-muted p-2">
+                            <dt className="t-caption">Emp. Rejection</dt>
+                            <dd className="t-mono mt-0.5 font-semibold text-warning">
+                              {formatRatePct(empRejRate)}
+                            </dd>
+                          </div>
+                        </dl>
+                        {(markets && markets.length > 0) ||
+                        (langs && langs.length > 0) ||
+                        (projTypes && projTypes.length > 0) ? (
+                          <dl className="mt-3 grid grid-cols-1 gap-2 border-t border-border pt-3 text-xs sm:grid-cols-3">
+                            <div>
+                              <dt className="t-caption">Target Markets</dt>
+                              <dd className="t-mono mt-0.5 text-ink">
+                                {markets && markets.length > 0
+                                  ? markets.map((m) => sanitizeText(m)).join(", ")
+                                  : "—"}
+                              </dd>
+                            </div>
+                            <div>
+                              <dt className="t-caption">Languages</dt>
+                              <dd className="t-mono mt-0.5 text-ink">
+                                {langs && langs.length > 0
+                                  ? langs.map((l) => sanitizeText(l)).join(", ")
+                                  : "—"}
+                              </dd>
+                            </div>
+                            <div>
+                              <dt className="t-caption">Project Types</dt>
+                              <dd className="t-mono mt-0.5 text-ink">
+                                {projTypes && projTypes.length > 0
+                                  ? projTypes.map((p) => sanitizeText(p)).join(", ")
+                                  : "—"}
+                              </dd>
+                            </div>
+                          </dl>
+                        ) : null}
+                      </>
                     );
                   })()}
 

@@ -9,9 +9,20 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.core.config import Settings, get_settings
 from backend.core.errors import ConflictError, NotFoundError, ValidationFailedError
 from backend.db.models.capability import Capability
-from backend.db.models.enums import Disposition, JobLifecycleStatus
+from backend.db.models.enums import (
+    DeliveryMode,
+    Disposition,
+    DurationBucket,
+    EligibilityStatus,
+    EmploymentTerm,
+    EngagementModel,
+    HiringStatus,
+    JobLifecycleStatus,
+    ScopeType,
+)
 from backend.db.models.job import Job, JobAnalysis, JobEvidence, JobScore
 from backend.db.models.outreach import Contact
 from backend.modules.audit.service import record_audit_event
@@ -19,12 +30,200 @@ from backend.modules.eligibility.lifecycle import (
     ALLOWED_LIFECYCLE_TRANSITIONS,
     transition_job_lifecycle,
 )
+from backend.modules.eligibility.rules import (
+    classify_duration_bucket,
+    detect_hard_reject_rules,
+)
 from backend.modules.qualification.scorer import (
     RULE_VERSION,
+    RULE_VERSION_V2,
     SCORE_VERSION,
+    SCORE_VERSION_V2,
     compute_job_score,
 )
 from backend.modules.queueing.priority_queue import PriorityQueueService
+
+
+_CLOSED_HIRING_STATUSES = frozenset(
+    {
+        HiringStatus.CLOSED,
+        HiringStatus.FILLED,
+        HiringStatus.AWARDED,
+        HiringStatus.DELISTED,
+    }
+)
+
+
+def _parse_enum_val(enum_cls: type[Any], raw: Any) -> Any:
+    if raw is None:
+        return None
+    if isinstance(raw, enum_cls):
+        return raw
+    cleaned = str(raw).strip().upper()
+    if not cleaned:
+        return None
+    try:
+        return enum_cls(cleaned)
+    except ValueError:
+        return None
+
+
+def _recompute_v2_eligibility(job: Job, analysis: JobAnalysis | None) -> None:
+    """Recompute Job.eligibility_status & reason codes from current v2 fields and analysis."""
+    analysis_json: dict[str, Any] = (
+        dict(analysis.result_json)
+        if analysis is not None and isinstance(analysis.result_json, dict)
+        else {}
+    )
+    ai_eng_model = _parse_enum_val(EngagementModel, analysis_json.get("engagement_model"))
+    ai_emp_term = _parse_enum_val(EmploymentTerm, analysis_json.get("employment_term"))
+    ai_delivery = _parse_enum_val(DeliveryMode, analysis_json.get("delivery_mode"))
+    ai_scope = _parse_enum_val(ScopeType, analysis_json.get("scope_type"))
+    ai_dur_bucket = _parse_enum_val(DurationBucket, analysis_json.get("duration_bucket"))
+
+    job_eng_model = _parse_enum_val(EngagementModel, job.engagement_model)
+    job_emp_term = _parse_enum_val(EmploymentTerm, job.employment_term)
+    job_delivery = _parse_enum_val(DeliveryMode, job.delivery_mode)
+    job_scope = _parse_enum_val(ScopeType, job.scope_type)
+    job_dur_bucket = _parse_enum_val(DurationBucket, job.duration_bucket)
+
+    eff_eng_model = (
+        job_eng_model
+        if job_eng_model not in (None, EngagementModel.UNKNOWN)
+        else (ai_eng_model or EngagementModel.UNKNOWN)
+    )
+    eff_emp_term = (
+        job_emp_term
+        if job_emp_term not in (None, EmploymentTerm.UNKNOWN)
+        else (ai_emp_term or EmploymentTerm.UNKNOWN)
+    )
+    eff_delivery = (
+        job_delivery
+        if job_delivery not in (None, DeliveryMode.UNKNOWN)
+        else (ai_delivery or DeliveryMode.UNKNOWN)
+    )
+    eff_scope = (
+        job_scope
+        if job_scope not in (None, ScopeType.UNKNOWN)
+        else (ai_scope or ScopeType.UNKNOWN)
+    )
+    eff_dur_bucket = (
+        job_dur_bucket
+        if job_dur_bucket not in (None, DurationBucket.UNKNOWN)
+        else (ai_dur_bucket or DurationBucket.UNKNOWN)
+    )
+
+    duration_obj = (
+        analysis_json.get("duration")
+        if isinstance(analysis_json.get("duration"), dict)
+        else {}
+    )
+    min_days = (
+        job.duration_min_days
+        if job.duration_min_days is not None
+        else duration_obj.get("min_days")
+    )
+    max_days = (
+        job.duration_max_days
+        if job.duration_max_days is not None
+        else duration_obj.get("max_days")
+    )
+    if eff_dur_bucket == DurationBucket.UNKNOWN and (
+        min_days is not None or max_days is not None
+    ):
+        eff_dur_bucket, _, _, _ = classify_duration_bucket(
+            title=job.title,
+            description=job.description,
+            duration_min_days=int(min_days) if min_days is not None else None,
+            duration_max_days=int(max_days) if max_days is not None else None,
+        )
+
+    hard_findings = detect_hard_reject_rules(
+        title=job.title,
+        description=job.description,
+        country_code=job.country_code,
+        location_text=job.location_text,
+        remote_status=job.remote_status,
+        engagement_type=job.engagement_type,
+        duration_min_days=int(min_days) if min_days is not None else None,
+        duration_max_days=int(max_days) if max_days is not None else None,
+        duration_bucket=eff_dur_bucket,
+        engagement_model=eff_eng_model,
+        delivery_mode=eff_delivery,
+    )
+    hard_codes = list(dict.fromkeys(f.rule_code for f in hard_findings))
+
+    if job.hiring_status in _CLOSED_HIRING_STATUSES:
+        code = f"HIRING_{job.hiring_status.value}"
+        if code not in hard_codes:
+            hard_codes.append(code)
+    if (
+        (eff_eng_model == EngagementModel.EMPLOYEE or ai_eng_model == EngagementModel.EMPLOYEE)
+        and "FULL_TIME_ROLE" not in hard_codes
+        and "AI_ENGAGEMENT_EMPLOYEE" not in hard_codes
+    ):
+        hard_codes.append("AI_ENGAGEMENT_EMPLOYEE")
+    for term_val in (eff_emp_term, ai_emp_term):
+        if term_val in {EmploymentTerm.ONGOING, EmploymentTerm.PERMANENT}:
+            code = f"AI_TERM_{term_val.value}"
+            if code not in hard_codes:
+                hard_codes.append(code)
+    if (
+        eff_scope == ScopeType.ONGOING_RESPONSIBILITIES
+        or ai_scope == ScopeType.ONGOING_RESPONSIBILITIES
+    ) and "AI_ONGOING_RESPONSIBILITIES" not in hard_codes:
+        hard_codes.append("AI_ONGOING_RESPONSIBILITIES")
+    if (
+        eff_dur_bucket == DurationBucket.OVER_8_WEEKS
+        or ai_dur_bucket == DurationBucket.OVER_8_WEEKS
+    ) and "DURATION_OVER_8_WEEKS" not in hard_codes:
+        hard_codes.append("DURATION_OVER_8_WEEKS")
+    for deliv_val in (eff_delivery, ai_delivery):
+        if deliv_val in {DeliveryMode.ONSITE, DeliveryMode.HYBRID}:
+            code = (
+                "ONSITE_REQUIRED"
+                if deliv_val == DeliveryMode.ONSITE
+                else "HYBRID_REQUIRED"
+            )
+            if code not in hard_codes:
+                hard_codes.append(code)
+
+    if hard_codes:
+        job.eligibility_status = EligibilityStatus.REJECT
+        job.eligibility_reason_codes_json = hard_codes
+        return
+
+    confirmed_eligible = (
+        eff_eng_model
+        in {EngagementModel.FREELANCE_PROJECT, EngagementModel.FREELANCE_CONTRACT}
+        and eff_delivery == DeliveryMode.REMOTE
+        and eff_scope == ScopeType.DEFINED_DELIVERABLES
+        and eff_dur_bucket
+        in {DurationBucket.MICRO_1_5_DAYS, DurationBucket.SHORT_1_8_WEEKS}
+    )
+    if confirmed_eligible:
+        job.eligibility_status = EligibilityStatus.ELIGIBLE
+        job.eligibility_reason_codes_json = []
+        return
+
+    review_codes: list[str] = []
+    if eff_eng_model not in {
+        EngagementModel.FREELANCE_PROJECT,
+        EngagementModel.FREELANCE_CONTRACT,
+    }:
+        review_codes.append("UNKNOWN_ENGAGEMENT_MODEL")
+    if eff_dur_bucket not in {
+        DurationBucket.MICRO_1_5_DAYS,
+        DurationBucket.SHORT_1_8_WEEKS,
+    }:
+        review_codes.append("UNKNOWN_DURATION")
+    if eff_scope != ScopeType.DEFINED_DELIVERABLES:
+        review_codes.append("UNCLEAR_SCOPE_TYPE")
+    if eff_delivery != DeliveryMode.REMOTE:
+        review_codes.append("UNKNOWN_DELIVERY_MODE")
+
+    job.eligibility_status = EligibilityStatus.REVIEW
+    job.eligibility_reason_codes_json = review_codes
 
 
 class QualificationService:
@@ -49,13 +248,30 @@ class QualificationService:
         job_or_id: Job | uuid.UUID,
         *,
         analysis: JobAnalysis | None = None,
-        score_version: str = SCORE_VERSION,
-        rule_version: str = RULE_VERSION,
+        score_version: str | None = None,
+        rule_version: str | None = None,
+        settings: Settings | None = None,
         actor_id: str = "qualification_scorer",
         correlation_id: str | None = None,
         commit: bool = False,
     ) -> JobScore:
         """Compute and persist a deterministic JobScore record for a Job."""
+        cfg = settings or get_settings()
+        if score_version is None:
+            if cfg.classifier_v2_mode == "active":
+                resolved_score_version = SCORE_VERSION_V2
+                resolved_rule_version = rule_version or RULE_VERSION_V2
+            else:
+                resolved_score_version = SCORE_VERSION
+                resolved_rule_version = rule_version or RULE_VERSION
+        else:
+            resolved_score_version = score_version
+            resolved_rule_version = rule_version or (
+                RULE_VERSION_V2
+                if resolved_score_version == SCORE_VERSION_V2
+                else RULE_VERSION
+            )
+
         if isinstance(job_or_id, uuid.UUID):
             job = await session.get(Job, job_or_id)
             if job is None:
@@ -101,15 +317,67 @@ class QualificationService:
             .all()
         )
 
+        if resolved_score_version == SCORE_VERSION_V2:
+            _recompute_v2_eligibility(job, analysis)
+
         breakdown = compute_job_score(
             job,
             analysis=analysis,
             evidences=evidences,
             capabilities=capabilities,
             contacts=contacts,
-            score_version=score_version,
-            rule_version=rule_version,
+            score_version=resolved_score_version,
+            rule_version=resolved_rule_version,
         )
+
+        if cfg.classifier_v2_mode == "shadow" and resolved_score_version != SCORE_VERSION_V2:
+            shadow_v2 = compute_job_score(
+                job,
+                analysis=analysis,
+                evidences=evidences,
+                capabilities=capabilities,
+                contacts=contacts,
+                score_version=SCORE_VERSION_V2,
+                rule_version=RULE_VERSION_V2,
+            )
+            breakdown.reason_json["v2_shadow"] = {
+                "shadow": True,
+                "score_version": shadow_v2.score_version,
+                "rule_version": shadow_v2.rule_version,
+                "total_score": float(shadow_v2.total_score),
+                "delivery_fit_score": float(shadow_v2.delivery_fit_score),
+                "disposition": shadow_v2.disposition.value,
+                "hard_rejection_rules": shadow_v2.hard_rejection_rules,
+                "review_cap_reasons": shadow_v2.reason_json.get("review_cap_reasons", []),
+            }
+
+        if breakdown.disposition == Disposition.REJECT and breakdown.hard_rejection_rules:
+            job.eligibility_status = EligibilityStatus.REJECT
+            job.eligibility_reason_codes_json = list(breakdown.hard_rejection_rules)
+        elif resolved_score_version == SCORE_VERSION_V2:
+            if breakdown.reason_json.get("review_cap_reasons"):
+                job.eligibility_status = EligibilityStatus.REVIEW
+                job.eligibility_reason_codes_json = list(
+                    breakdown.reason_json["review_cap_reasons"]
+                )
+            elif (
+                breakdown.disposition == Disposition.PRIORITY
+                or job.eligibility_status == EligibilityStatus.ELIGIBLE
+            ):
+                job.eligibility_status = EligibilityStatus.ELIGIBLE
+                job.eligibility_reason_codes_json = []
+        elif breakdown.disposition == Disposition.REVIEW or breakdown.reason_json.get(
+            "review_cap_reasons"
+        ):
+            job.eligibility_status = EligibilityStatus.REVIEW
+            cap_reasons = list(breakdown.reason_json.get("review_cap_reasons") or [])
+            if cap_reasons:
+                job.eligibility_reason_codes_json = cap_reasons
+            elif job.eligibility_reason_codes_json is None:
+                job.eligibility_reason_codes_json = []
+        elif breakdown.disposition == Disposition.PRIORITY:
+            job.eligibility_status = EligibilityStatus.ELIGIBLE
+            job.eligibility_reason_codes_json = []
 
         score_row = JobScore(
             job_id=job.id,

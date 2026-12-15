@@ -46,6 +46,9 @@ from backend.db.models.enums import (
     ContactStatus,
     DemandType,
     Disposition,
+    DurationBucket,
+    EligibilityStatus,
+    EngagementModel,
     EngagementType,
     JobLifecycleStatus,
     RemoteStatus,
@@ -71,6 +74,7 @@ from backend.modules.qualification.service import QualificationService
 from backend.modules.queueing.idempotency import IdempotencyHelper, build_idempotency_key
 from backend.modules.queueing.priority_queue import PriorityQueueService
 from backend.modules.queueing.redis_client import RedisClientWrapper
+from backend.modules.sources.policy import is_platform_messaging_only_source
 
 router = APIRouter(prefix="/jobs", tags=["Jobs"])
 _idempotency = IdempotencyHelper()
@@ -170,6 +174,12 @@ def _serialize_note(note: JobNote) -> dict[str, Any]:
     ).model_dump(mode="json")
 
 
+def _enum_value(value: Any) -> str | None:
+    if value is None:
+        return None
+    return value.value if hasattr(value, "value") else str(value)
+
+
 def _serialize_job_summary(
     job: Job,
     *,
@@ -186,6 +196,22 @@ def _serialize_job_summary(
         demand_type=job.demand_type.value,
         remote_status=job.remote_status.value,
         engagement_type=job.engagement_type.value,
+        engagement_model=_enum_value(getattr(job, "engagement_model", None)),
+        employment_term=_enum_value(getattr(job, "employment_term", None)),
+        delivery_mode=_enum_value(getattr(job, "delivery_mode", None)),
+        scope_type=_enum_value(getattr(job, "scope_type", None)),
+        duration_bucket=_enum_value(getattr(job, "duration_bucket", None)),
+        eligibility_status=_enum_value(getattr(job, "eligibility_status", None)),
+        eligibility_reason_codes=[
+            str(code)
+            for code in (getattr(job, "eligibility_reason_codes_json", None) or [])
+        ],
+        classification_confidence=(
+            float(job.classification_confidence)
+            if getattr(job, "classification_confidence", None) is not None
+            else None
+        ),
+        classification_reason=getattr(job, "classification_reason", None),
         duration_label=_format_duration_label(job.duration_min_days, job.duration_max_days),
         budget_status=job.budget_status.value,
         budget_label=_format_budget_label(job.budget_min, job.budget_max, job.budget_currency),
@@ -370,6 +396,9 @@ async def list_jobs(
     country: str | None = Query(default=None, max_length=4),
     remote_status: str | None = Query(default=None, max_length=16),
     engagement_type: str | None = Query(default=None, max_length=32),
+    engagement_model: str | None = Query(default=None, max_length=32),
+    eligibility_status: str | None = Query(default=None, max_length=32),
+    duration_bucket: str | None = Query(default=None, max_length=32),
     contact_status: str | None = Query(default=None, max_length=32),
     source_id: uuid.UUID | None = Query(default=None),
     min_score: float | None = Query(default=None, ge=0.0, le=100.0),
@@ -449,6 +478,24 @@ async def list_jobs(
         except ValueError as exc:
             raise ValidationFailedError(f"Invalid engagement_type {engagement_type!r}.") from exc
         conditions.append(Job.engagement_type == et)
+    if engagement_model and engagement_model.strip():
+        try:
+            em = EngagementModel(engagement_model.strip().upper())
+        except ValueError as exc:
+            raise ValidationFailedError(f"Invalid engagement_model {engagement_model!r}.") from exc
+        conditions.append(Job.engagement_model == em)
+    if eligibility_status and eligibility_status.strip():
+        try:
+            es = EligibilityStatus(eligibility_status.strip().upper())
+        except ValueError as exc:
+            raise ValidationFailedError(f"Invalid eligibility_status {eligibility_status!r}.") from exc
+        conditions.append(Job.eligibility_status == es)
+    if duration_bucket and duration_bucket.strip():
+        try:
+            db_bucket = DurationBucket(duration_bucket.strip().upper())
+        except ValueError as exc:
+            raise ValidationFailedError(f"Invalid duration_bucket {duration_bucket!r}.") from exc
+        conditions.append(Job.duration_bucket == db_bucket)
     if contact_status and contact_status.strip():
         cleaned_cs = contact_status.strip().upper()
         if cleaned_cs == "UNKNOWN":
@@ -765,6 +812,17 @@ async def generate_job_draft(
     job = await db.get(Job, job_id)
     if job is None:
         raise NotFoundError(f"Job {job_id} not found.")
+
+    source = await db.get(Source, job.primary_source_id)
+    if source is not None and is_platform_messaging_only_source(
+        name=source.name,
+        base_url=source.base_url,
+        config_json=source.config_json,
+    ):
+        raise PolicyViolationError(
+            "Source enforces platform_messaging_only policy; Gmail outreach drafting is not permitted.",
+            code="CONTACT_NOT_GMAIL_READY",
+        )
 
     req = body or JobDraftRequest()
     if req.contact_id is not None:

@@ -61,7 +61,18 @@ function parseStringList(val: unknown): string[] {
       }
       if (item && typeof item === "object") {
         const obj = item as Record<string, unknown>;
-        const parts = [obj.type, obj.name, obj.label, obj.title, obj.reason, obj.description]
+        const parts = [
+          obj.type,
+          obj.name,
+          obj.label,
+          obj.title,
+          obj.reason,
+          obj.description,
+          obj.quoted_text,
+          obj.quote,
+          obj.text,
+          obj.evidence,
+        ]
           .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
           .map((v) => sanitizeText(v).trim());
         return parts.join(": ");
@@ -162,6 +173,21 @@ function recommendedActionTone(action: string): BadgeTone {
   if (normalized === "pursue") return "success";
   if (normalized === "review") return "warning";
   if (normalized === "reject") return "danger";
+  return "neutral";
+}
+
+function eligibilityTone(status: string | null | undefined): BadgeTone {
+  const upper = (status || "UNKNOWN").toUpperCase();
+  if (upper === "ELIGIBLE") return "success";
+  if (upper === "REVIEW") return "warning";
+  if (upper === "REJECT") return "danger";
+  return "neutral";
+}
+
+function deliveryTone(mode: string | null | undefined): BadgeTone {
+  const upper = (mode || "UNKNOWN").toUpperCase();
+  if (upper === "ONSITE") return "danger";
+  if (upper === "HYBRID") return "warning";
   return "neutral";
 }
 
@@ -368,6 +394,21 @@ export default function JobDetailPage() {
   );
   const initialRisks = parseRisks(initialResult.risks);
   const initialMissingInfo = parseStringList(initialResult.missing_information);
+  const initialFreelanceEvidence = parseStringList(
+    initialResult.freelance_evidence
+  );
+  const initialEmploymentEvidence = parseStringList(
+    initialResult.employment_evidence
+  );
+  const initialOnsiteTravelEvidence = parseStringList(
+    initialResult.onsite_travel_evidence
+  );
+  const initialOngoingResponsibilities = parseStringList(
+    initialResult.ongoing_responsibilities
+  );
+  const initialLocationEvidence = parseStringList(
+    initialResult.location_evidence
+  );
 
   const deepSkillGaps = parseStringList(deepResult.skill_gaps);
   const deepDeliveryRisks = parseStringList(deepResult.delivery_risks);
@@ -527,9 +568,77 @@ export default function JobDetailPage() {
 
                 <dl className="mt-3 grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
                   <div>
+                    <dt className="t-caption">Engagement Model</dt>
+                    <dd className="t-mono mt-0.5 text-ink">
+                      {sanitizeText(job.engagement_model || job.engagement_type || "UNKNOWN")}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="t-caption">Employment Term</dt>
+                    <dd className="t-mono mt-0.5 text-ink">
+                      {sanitizeText(job.employment_term || "UNKNOWN")}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="t-caption">Scope Type</dt>
+                    <dd className="t-mono mt-0.5 text-ink">
+                      {sanitizeText(job.scope_type || "UNKNOWN")}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="t-caption">Duration Bucket</dt>
+                    <dd className="t-mono mt-0.5 text-ink">
+                      {sanitizeText(job.duration_bucket || "UNKNOWN")}
+                      {job.duration_label
+                        ? ` (${sanitizeText(job.duration_label)})`
+                        : ""}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="t-caption">Delivery Mode</dt>
+                    <dd className="mt-0.5">
+                      {(() => {
+                        const dMode = (
+                          job.delivery_mode ||
+                          job.remote_status ||
+                          "UNKNOWN"
+                        ).toUpperCase();
+                        return dMode === "ONSITE" || dMode === "HYBRID" ? (
+                          <StatusBadge tone={deliveryTone(dMode)} mono>
+                            {sanitizeText(dMode)}
+                          </StatusBadge>
+                        ) : (
+                          <span className="t-mono text-ink">
+                            {sanitizeText(dMode)}
+                          </span>
+                        );
+                      })()}
+                    </dd>
+                  </div>
+                  <div>
                     <dt className="t-caption">Demand Type</dt>
                     <dd className="t-mono mt-0.5 text-ink">
                       {sanitizeText(job.demand_type)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="t-caption">Eligibility Gate</dt>
+                    <dd className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                      {job.eligibility_status ? (
+                        <StatusBadge
+                          tone={eligibilityTone(job.eligibility_status)}
+                          mono
+                        >
+                          {sanitizeText(job.eligibility_status)}
+                        </StatusBadge>
+                      ) : (
+                        <span className="t-mono text-muted">PENDING</span>
+                      )}
+                      {typeof job.classification_confidence === "number" ? (
+                        <span className="t-mono text-muted">
+                          ({(job.classification_confidence * 100).toFixed(0)}%)
+                        </span>
+                      ) : null}
                     </dd>
                   </div>
                   <div>
@@ -542,13 +651,6 @@ export default function JobDetailPage() {
                     </dd>
                   </div>
                   <div>
-                    <dt className="t-caption">Remote / Engagement</dt>
-                    <dd className="t-mono mt-0.5 text-ink">
-                      {sanitizeText(job.remote_status)} /{" "}
-                      {sanitizeText(job.engagement_type)}
-                    </dd>
-                  </div>
-                  <div>
                     <dt className="t-caption">Budget Status</dt>
                     <dd className="t-mono mt-0.5 text-ink">
                       {sanitizeText(job.budget_status)}
@@ -558,9 +660,9 @@ export default function JobDetailPage() {
                     </dd>
                   </div>
                   <div>
-                    <dt className="t-caption">Duration</dt>
-                    <dd className="t-mono mt-0.5 text-ink">
-                      {sanitizeText(job.duration_label || "UNKNOWN")}
+                    <dt className="t-caption">Legacy Engagement</dt>
+                    <dd className="t-mono mt-0.5 text-muted">
+                      {sanitizeText(job.engagement_type)}
                     </dd>
                   </div>
                   <div>
@@ -570,6 +672,42 @@ export default function JobDetailPage() {
                     </dd>
                   </div>
                 </dl>
+
+                {(job.eligibility_reason_codes &&
+                  job.eligibility_reason_codes.length > 0) ||
+                job.classification_reason ? (
+                  <div className="mt-3 space-y-2 border-t border-border pt-3 text-xs">
+                    {job.eligibility_reason_codes &&
+                    job.eligibility_reason_codes.length > 0 ? (
+                      <div>
+                        <span className="t-caption block">
+                          Eligibility Reason Codes
+                        </span>
+                        <div className="mt-1 flex flex-wrap gap-1.5">
+                          {job.eligibility_reason_codes.map((code, idx) => (
+                            <StatusBadge
+                              key={`elig-code-${idx}`}
+                              tone={eligibilityTone(job.eligibility_status)}
+                              mono
+                            >
+                              {sanitizeText(code)}
+                            </StatusBadge>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+                    {job.classification_reason ? (
+                      <div>
+                        <span className="t-caption block">
+                          Classification Rationale
+                        </span>
+                        <p className="mt-0.5 text-ink">
+                          {sanitizeText(job.classification_reason)}
+                        </p>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
 
                 <div className="mt-4 border-t border-border pt-3">
                   <p className="t-caption mb-1.5">
@@ -989,6 +1127,160 @@ export default function JobDetailPage() {
                             <p className="mt-1 whitespace-pre-wrap text-ink">
                               {sanitizeText(initialResult.scope_summary)}
                             </p>
+                          </div>
+                        ) : null}
+
+                        {(initialResult.engagement_model ||
+                          initialResult.employment_term ||
+                          initialResult.delivery_mode ||
+                          initialResult.scope_type ||
+                          initialResult.duration_bucket ||
+                          initialResult.classification_reason) ? (
+                          <div className="space-y-2 rounded-sm border border-border bg-surface p-2.5 text-xs">
+                            <p className="t-caption">
+                              6-Dimension Opportunity Classification
+                            </p>
+                            <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                              <div>
+                                <dt className="t-caption">Engagement Model</dt>
+                                <dd className="t-mono mt-0.5 text-ink">
+                                  {sanitizeText(
+                                    initialResult.engagement_model || "UNKNOWN"
+                                  )}
+                                </dd>
+                              </div>
+                              <div>
+                                <dt className="t-caption">Employment Term</dt>
+                                <dd className="t-mono mt-0.5 text-ink">
+                                  {sanitizeText(
+                                    initialResult.employment_term || "UNKNOWN"
+                                  )}
+                                </dd>
+                              </div>
+                              <div>
+                                <dt className="t-caption">Delivery Mode</dt>
+                                <dd className="t-mono mt-0.5 text-ink">
+                                  {sanitizeText(
+                                    initialResult.delivery_mode ||
+                                      initialResult.remote_status ||
+                                      "UNKNOWN"
+                                  )}
+                                </dd>
+                              </div>
+                              <div>
+                                <dt className="t-caption">Scope Type</dt>
+                                <dd className="t-mono mt-0.5 text-ink">
+                                  {sanitizeText(
+                                    initialResult.scope_type || "UNKNOWN"
+                                  )}
+                                </dd>
+                              </div>
+                              <div>
+                                <dt className="t-caption">Duration Bucket</dt>
+                                <dd className="t-mono mt-0.5 text-ink">
+                                  {sanitizeText(
+                                    initialResult.duration_bucket || "UNKNOWN"
+                                  )}
+                                </dd>
+                              </div>
+                              <div>
+                                <dt className="t-caption">Demand Type</dt>
+                                <dd className="t-mono mt-0.5 text-ink">
+                                  {sanitizeText(
+                                    initialResult.demand_type || "UNKNOWN"
+                                  )}
+                                </dd>
+                              </div>
+                            </dl>
+                            {typeof initialResult.classification_reason ===
+                              "string" &&
+                            initialResult.classification_reason.trim() ? (
+                              <div className="border-t border-border pt-2">
+                                <span className="t-caption block">
+                                  Classification Reason
+                                </span>
+                                <p className="mt-0.5 text-ink">
+                                  {sanitizeText(
+                                    initialResult.classification_reason
+                                  )}
+                                </p>
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : null}
+
+                        {initialFreelanceEvidence.length > 0 ? (
+                          <div className="rounded-sm border border-success/30 bg-success-soft/30 p-3">
+                            <p className="t-caption text-success">
+                              Freelance Evidence
+                            </p>
+                            <ul className="mt-1 list-disc space-y-1 pl-5 text-xs text-ink">
+                              {initialFreelanceEvidence.map((item, idx) => (
+                                <li key={`freelance-ev-${idx}`}>
+                                  {sanitizeText(item)}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ) : null}
+
+                        {initialEmploymentEvidence.length > 0 ? (
+                          <div className="rounded-sm border border-danger/30 bg-danger-soft/40 p-3">
+                            <p className="t-caption text-danger">
+                              Employment Signals
+                            </p>
+                            <ul className="mt-1 list-disc space-y-1 pl-5 text-xs text-ink">
+                              {initialEmploymentEvidence.map((item, idx) => (
+                                <li key={`emp-ev-${idx}`}>
+                                  {sanitizeText(item)}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ) : null}
+
+                        {initialOnsiteTravelEvidence.length > 0 ? (
+                          <div className="rounded-sm border border-danger/30 bg-danger-soft/40 p-3">
+                            <p className="t-caption text-danger">
+                              Onsite / Travel Evidence
+                            </p>
+                            <ul className="mt-1 list-disc space-y-1 pl-5 text-xs text-ink">
+                              {initialOnsiteTravelEvidence.map((item, idx) => (
+                                <li key={`onsite-ev-${idx}`}>
+                                  {sanitizeText(item)}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ) : null}
+
+                        {initialOngoingResponsibilities.length > 0 ? (
+                          <div className="rounded-sm border border-warning/40 bg-warning-soft/40 p-3">
+                            <p className="t-caption text-warning">
+                              Ongoing Responsibilities
+                            </p>
+                            <ul className="mt-1 list-disc space-y-1 pl-5 text-xs text-ink">
+                              {initialOngoingResponsibilities.map(
+                                (item, idx) => (
+                                  <li key={`ongoing-resp-${idx}`}>
+                                    {sanitizeText(item)}
+                                  </li>
+                                )
+                              )}
+                            </ul>
+                          </div>
+                        ) : null}
+
+                        {initialLocationEvidence.length > 0 ? (
+                          <div className="rounded-sm border border-border bg-surface p-3">
+                            <p className="t-caption">Location Evidence</p>
+                            <ul className="mt-1 list-disc space-y-1 pl-5 text-xs text-ink">
+                              {initialLocationEvidence.map((item, idx) => (
+                                <li key={`loc-ev-${idx}`}>
+                                  {sanitizeText(item)}
+                                </li>
+                              ))}
+                            </ul>
                           </div>
                         ) : null}
 

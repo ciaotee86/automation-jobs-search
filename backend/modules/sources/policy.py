@@ -12,12 +12,19 @@ from backend.core.errors import PolicyViolationError, ValidationFailedError
 from backend.core.logging import redact_secrets
 from backend.db.base import utc_now
 from backend.db.models import Source
-from backend.db.models.enums import PolicyStatus, SourceHealthStatus
+from backend.db.models.enums import (
+    PolicyStatus,
+    SourceFitStatus,
+    SourceHealthStatus,
+)
 from backend.integrations.source_adapters.ssrf import validate_outbound_url_strict
 from backend.modules.audit.service import record_audit_event
 from backend.modules.sources.schemas import SourceData
 
 _UPWORK_NAME_RE = re.compile(r"upwork", re.IGNORECASE)
+_WORKANA_NAME_RE = re.compile(r"workana", re.IGNORECASE)
+_GURU_NAME_RE = re.compile(r"\bguru\b", re.IGNORECASE)
+_PPH_NAME_RE = re.compile(r"peopleperhour", re.IGNORECASE)
 
 
 def is_upwork_source(*, name: str | None = None, base_url: str | None = None) -> bool:
@@ -37,15 +44,108 @@ def is_upwork_source(*, name: str | None = None, base_url: str | None = None) ->
     return False
 
 
+def is_platform_messaging_only_source(
+    *,
+    name: str | None = None,
+    base_url: str | None = None,
+    config_json: dict[str, Any] | None = None,
+) -> bool:
+    """Return True if source enforces platform_messaging_only (Workana unconditionally; Guru/PeoplePerHour by default)."""
+    host = ""
+    lowered_url = ""
+    if base_url:
+        lowered_url = base_url.strip().lower()
+        try:
+            host = (urlsplit(lowered_url).hostname or "").strip().rstrip(".")
+        except ValueError:
+            host = ""
+
+    # Workana is unconditionally platform-messaging-only even if config_json omits or disables the flag.
+    if name and _WORKANA_NAME_RE.search(name):
+        return True
+    if host and ("workana" in host):
+        return True
+    if "workana.com" in lowered_url:
+        return True
+
+    if isinstance(config_json, dict):
+        explicit_flag = config_json.get("platform_messaging_only")
+        if explicit_flag is True:
+            return True
+        if explicit_flag is False:
+            return False
+
+    if name and (_GURU_NAME_RE.search(name) or _PPH_NAME_RE.search(name)):
+        return True
+    if host and (
+        host == "guru.com"
+        or host.endswith(".guru.com")
+        or host == "peopleperhour.com"
+        or host.endswith(".peopleperhour.com")
+        or "peopleperhour" in host
+    ):
+        return True
+    if not host and ("guru.com" in lowered_url or "peopleperhour.com" in lowered_url):
+        return True
+    return False
+
+
+def compute_recommended_source_fit_status(
+    *,
+    total_jobs: int,
+    qualified_count: int,
+    employee_rejected_count: int,
+    qualification_rate_pct: float | None = None,
+    employee_rejection_rate_pct: float | None = None,
+) -> SourceFitStatus:
+    """Compute recommended SourceFitStatus from source outcome telemetry."""
+    if total_jobs <= 0:
+        return SourceFitStatus.UNKNOWN
+    qual_rate = (
+        float(qualification_rate_pct)
+        if qualification_rate_pct is not None
+        else round((qualified_count / total_jobs) * 100.0, 2)
+    )
+    emp_rate = (
+        float(employee_rejection_rate_pct)
+        if employee_rejection_rate_pct is not None
+        else round((employee_rejected_count / total_jobs) * 100.0, 2)
+    )
+    if total_jobs >= 10 and emp_rate >= 60.0:
+        return SourceFitStatus.EMPLOYMENT_HEAVY
+    if qual_rate >= 25.0:
+        return SourceFitStatus.HIGH_FIT
+    if total_jobs >= 10 and qual_rate < 10.0:
+        return SourceFitStatus.LOW_FIT
+    return SourceFitStatus.UNKNOWN
+
+
 def serialize_source(
     source: Source,
     *,
     qualification_rate_pct: float = 0.0,
     noise_rate_pct: float = 0.0,
     failure_rate_pct: float = 0.0,
+    employee_rejection_rate_pct: float = 0.0,
+    source_fit_status: SourceFitStatus | str | None = None,
 ) -> dict[str, Any]:
     """Serialize a Source ORM instance with secret-redacted config_json."""
     safe_config = redact_secrets(dict(source.config_json or {}))
+    if isinstance(safe_config, dict) and is_platform_messaging_only_source(
+        name=source.name,
+        base_url=source.base_url,
+        config_json=safe_config,
+    ):
+        safe_config["platform_messaging_only"] = True
+
+    resolved_fit = getattr(source, "source_fit_status", SourceFitStatus.UNKNOWN) or SourceFitStatus.UNKNOWN
+    if source_fit_status is not None:
+        resolved_fit = (
+            source_fit_status
+            if isinstance(source_fit_status, SourceFitStatus)
+            else SourceFitStatus(str(source_fit_status))
+        )
+
     return SourceData(
         id=source.id,
         name=source.name,
@@ -64,9 +164,14 @@ def serialize_source(
         next_scan_at=source.next_scan_at,
         health_status=source.health_status,
         consecutive_failures=int(getattr(source, "consecutive_failures", 0) or 0),
+        source_fit_status=resolved_fit,
+        target_markets=list(getattr(source, "target_markets_json", None) or []),
+        languages=list(getattr(source, "languages_json", None) or []),
+        project_types_supported=list(getattr(source, "project_types_json", None) or []),
         qualification_rate_pct=float(qualification_rate_pct),
         noise_rate_pct=float(noise_rate_pct),
         failure_rate_pct=float(failure_rate_pct),
+        employee_rejection_rate_pct=float(employee_rejection_rate_pct),
         config_json=safe_config if isinstance(safe_config, dict) else {},
         created_at=source.created_at,
         updated_at=source.updated_at,

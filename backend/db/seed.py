@@ -2,14 +2,26 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import os
+import sys
+from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.db.models import Capability, CapabilityLevel, SystemSetting
+from backend.db.models import (
+    AccessMethod,
+    Capability,
+    CapabilityLevel,
+    PolicyStatus,
+    Source,
+    SourceFitStatus,
+    SourceType,
+    SystemSetting,
+)
 from backend.db.session import dispose_engine, get_session_factory, init_engine
 
 DEFAULT_CAPABILITIES: tuple[dict[str, Any], ...] = (
@@ -155,6 +167,82 @@ DEFAULT_SYSTEM_SETTINGS: tuple[dict[str, Any], ...] = (
 )
 
 
+PROJECT_FIRST_CANDIDATE_SOURCES: tuple[dict[str, Any], ...] = (
+    {
+        "name": "PeoplePerHour",
+        "source_type": SourceType.PROJECT_MARKETPLACE,
+        "access_method": AccessMethod.AUTHORIZED_ALERT,
+        "base_url": "https://www.peopleperhour.com/freelance-jobs",
+        "policy_status": PolicyStatus.PENDING_REVIEW,
+        "enabled": False,
+        "source_fit_status": SourceFitStatus.UNKNOWN,
+        "target_markets_json": ["US", "CA", "AU", "EU", "VN"],
+        "languages_json": ["en"],
+        "project_types_json": ["web_dev", "automation", "ai_integration"],
+        "config_json": {
+            "adapter": "authorized_alert",
+            "priority_tier": 1,
+            "platform_messaging_only": True,
+            "alert_sender_domains": ["peopleperhour.com"],
+        },
+    },
+    {
+        "name": "freelancermap",
+        "source_type": SourceType.SHORT_TERM_CONTRACT_BOARD,
+        "access_method": AccessMethod.AUTHORIZED_ALERT,
+        "base_url": "https://www.freelancermap.com/projects",
+        "policy_status": PolicyStatus.PENDING_REVIEW,
+        "enabled": False,
+        "source_fit_status": SourceFitStatus.UNKNOWN,
+        "target_markets_json": ["EU", "US", "CA", "AU"],
+        "languages_json": ["en"],
+        "project_types_json": ["it_contract", "web_dev", "automation", "ai_integration"],
+        "config_json": {
+            "adapter": "authorized_alert",
+            "priority_tier": 2,
+            "platform_messaging_only": False,
+            "alert_sender_domains": ["freelancermap.com"],
+        },
+    },
+    {
+        "name": "Workana",
+        "source_type": SourceType.PROJECT_MARKETPLACE,
+        "access_method": AccessMethod.AUTHORIZED_ALERT,
+        "base_url": "https://www.workana.com/en/jobs",
+        "policy_status": PolicyStatus.PENDING_REVIEW,
+        "enabled": False,
+        "source_fit_status": SourceFitStatus.UNKNOWN,
+        "target_markets_json": ["US", "EU", "VN"],
+        "languages_json": ["en"],
+        "project_types_json": ["fixed_price", "web_dev", "automation"],
+        "config_json": {
+            "adapter": "authorized_alert",
+            "priority_tier": 3,
+            "platform_messaging_only": True,
+            "alert_sender_domains": ["workana.com"],
+        },
+    },
+    {
+        "name": "Guru",
+        "source_type": SourceType.PROJECT_MARKETPLACE,
+        "access_method": AccessMethod.AUTHORIZED_ALERT,
+        "base_url": "https://www.guru.com/",
+        "policy_status": PolicyStatus.PENDING_REVIEW,
+        "enabled": False,
+        "source_fit_status": SourceFitStatus.UNKNOWN,
+        "target_markets_json": ["US", "CA", "AU", "EU"],
+        "languages_json": ["en"],
+        "project_types_json": ["fixed_price", "task_based", "web_dev", "automation"],
+        "config_json": {
+            "adapter": "authorized_alert",
+            "priority_tier": 4,
+            "platform_messaging_only": True,
+            "alert_sender_domains": ["guru.com"],
+        },
+    },
+)
+
+
 async def seed_defaults(session: AsyncSession) -> dict[str, int]:
     """Idempotently insert default capabilities and safe system_settings."""
     capabilities_created = 0
@@ -193,7 +281,34 @@ async def seed_defaults(session: AsyncSession) -> dict[str, int]:
     }
 
 
-async def _run_cli() -> None:
+async def seed_project_first_sources(session: AsyncSession) -> int:
+    """Idempotently register the 4 candidate project-first sources in PENDING_REVIEW."""
+    sources_created = 0
+    for item in PROJECT_FIRST_CANDIDATE_SOURCES:
+        stmt = select(Source).where(
+            Source.name == item["name"],
+            Source.base_url == item["base_url"],
+        )
+        existing = await session.scalar(stmt)
+        if existing is None:
+            session.add(Source(**item))
+            sources_created += 1
+
+    await session.commit()
+    return sources_created
+
+
+async def _run_cli(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        description="Seed default capabilities, settings, and optional project sources."
+    )
+    parser.add_argument(
+        "--with-project-sources",
+        action="store_true",
+        help="Also register candidate project-first sources in PENDING_REVIEW (enabled=False).",
+    )
+    args = parser.parse_args(list(argv) if argv is not None else [])
+
     database_url = os.getenv(
         "DATABASE_URL",
         "postgresql+asyncpg://postgres:postgres@localhost:5432/jobhunter",
@@ -203,10 +318,12 @@ async def _run_cli() -> None:
         factory = get_session_factory()
         async with factory() as session:
             counts = await seed_defaults(session)
+            if args.with_project_sources:
+                counts["project_sources_created"] = await seed_project_first_sources(session)
             print(f"Seed complete: {counts}")
     finally:
         await dispose_engine()
 
 
 if __name__ == "__main__":
-    asyncio.run(_run_cli())
+    asyncio.run(_run_cli(sys.argv[1:]))

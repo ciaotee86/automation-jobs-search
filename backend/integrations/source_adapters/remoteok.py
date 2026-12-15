@@ -165,7 +165,7 @@ class RemoteOKAdapter(SourceAdapter):
         )
         published_at = _parse_remoteok_datetime(raw_item)
 
-        metadata: dict[str, Any] = {"remote": True}
+        metadata: dict[str, Any] = {}
         if raw_item.get("company"):
             metadata["company"] = str(raw_item["company"]).strip()
         if isinstance(raw_item.get("tags"), list):
@@ -174,11 +174,23 @@ class RemoteOKAdapter(SourceAdapter):
         sal_min = _parse_positive_salary(raw_item.get("salary_min"))
         sal_max = _parse_positive_salary(raw_item.get("salary_max"))
         if sal_min is not None:
-            metadata["budget_min"] = sal_min
+            metadata["annual_salary_min"] = sal_min
         if sal_max is not None:
-            metadata["budget_max"] = sal_max
+            metadata["annual_salary_max"] = sal_max
         if sal_min is not None or sal_max is not None:
-            metadata["budget_currency"] = "USD"
+            metadata["salary_currency"] = "USD"
+
+        query_terms = [
+            str(t).strip() for t in (self.config.get("query_terms") or []) if str(t).strip()
+        ]
+        if query_terms:
+            searchable = " ".join(
+                [title, description, " ".join(metadata.get("tags", []))]
+            ).lower()
+            matched = [term for term in query_terms if term.lower() in searchable]
+            metadata["query_terms"] = query_terms
+            if matched:
+                metadata["matched_query_terms"] = matched
 
         return AdapterItemDTO(
             source_key=source_key,
@@ -240,6 +252,28 @@ class RemoteOKAdapter(SourceAdapter):
                 if pub_dt is None or pub_dt >= since_utc:
                     filtered_rows.append(row)
             job_rows = filtered_rows
+
+        query_terms = [
+            str(t).strip().lower()
+            for t in (self.config.get("query_terms") or [])
+            if str(t).strip()
+        ]
+        if query_terms:
+            job_rows = [
+                row
+                for row in job_rows
+                if any(
+                    term
+                    in " ".join(
+                        [
+                            str(row.get("position") or row.get("title") or ""),
+                            str(row.get("description") or ""),
+                            " ".join(str(tag) for tag in (row.get("tags") or [])),
+                        ]
+                    ).lower()
+                    for term in query_terms
+                )
+            ]
 
         slice_items = job_rows[offset : offset + limit]
         normalized: list[AdapterItemDTO] = []

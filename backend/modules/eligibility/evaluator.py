@@ -4,20 +4,27 @@ from __future__ import annotations
 
 import uuid
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.base import utc_now
 from backend.db.models import Job, JobEvidence
 from backend.db.models.enums import (
     BudgetStatus,
+    DeliveryMode,
+    DurationBucket,
+    EligibilityStatus,
+    EmploymentTerm,
+    EngagementModel,
     EngagementType,
     JobLifecycleStatus,
     RemoteStatus,
+    ScopeType,
 )
 from backend.modules.audit.service import record_audit_event
 from backend.modules.eligibility.lifecycle import transition_job_lifecycle
 from backend.modules.eligibility.rules import (
+    classify_v2_dimensions,
     detect_engagement_type,
     detect_hard_reject_rules,
     detect_remote_status,
@@ -37,6 +44,13 @@ class EligibilityEvaluationResult(BaseModel):
     budget_status: BudgetStatus
     rejection_rules: list[str]
     evidence_count: int
+    engagement_model: EngagementModel = EngagementModel.UNKNOWN
+    employment_term: EmploymentTerm = EmploymentTerm.UNKNOWN
+    delivery_mode: DeliveryMode = DeliveryMode.UNKNOWN
+    scope_type: ScopeType = ScopeType.UNKNOWN
+    duration_bucket: DurationBucket = DurationBucket.UNKNOWN
+    eligibility_status: EligibilityStatus = EligibilityStatus.REVIEW
+    eligibility_reason_codes: list[str] = Field(default_factory=list)
 
 
 class EligibilityEvaluator:
@@ -118,7 +132,35 @@ class EligibilityEvaluator:
             location_text=job.location_text,
             remote_status=job.remote_status,
             engagement_type=job.engagement_type,
+            duration_min_days=job.duration_min_days,
+            duration_max_days=job.duration_max_days,
         )
+
+        v2 = classify_v2_dimensions(
+            title=job.title,
+            description=job.description,
+            remote_status=job.remote_status,
+            engagement_type=job.engagement_type,
+            duration_min_days=job.duration_min_days,
+            duration_max_days=job.duration_max_days,
+            hard_findings=findings,
+        )
+        job.engagement_model = v2.engagement_model
+        job.employment_term = v2.employment_term
+        job.delivery_mode = v2.delivery_mode
+        job.scope_type = v2.scope_type
+        job.duration_bucket = v2.duration_bucket
+        job.eligibility_status = v2.eligibility_status
+        job.eligibility_reason_codes_json = list(v2.eligibility_reason_codes)
+        job.classification_confidence = v2.classification_confidence
+        job.classification_reason = v2.classification_reason
+        if (
+            job.duration_min_days is None
+            and job.duration_max_days is None
+            and v2.duration_min_days is not None
+        ):
+            job.duration_min_days = v2.duration_min_days
+            job.duration_max_days = v2.duration_max_days
 
         if findings:
             rejection_rules: list[str] = []
@@ -160,6 +202,8 @@ class EligibilityEvaluator:
                 extra_after={
                     "rejection_rules": rejection_rules,
                     "evidence_spans": evidence_spans,
+                    "engagement_model": v2.engagement_model.value,
+                    "eligibility_status": v2.eligibility_status.value,
                 },
             )
             await record_audit_event(
@@ -174,6 +218,8 @@ class EligibilityEvaluator:
                     "lifecycle_status": JobLifecycleStatus.REJECTED.value,
                     "rejection_rules": rejection_rules,
                     "evidence_spans": evidence_spans,
+                    "engagement_model": v2.engagement_model.value,
+                    "eligibility_status": v2.eligibility_status.value,
                 },
                 reason=reason,
                 correlation_id=correlation_id,
@@ -189,6 +235,13 @@ class EligibilityEvaluator:
                 budget_status=job.budget_status,
                 rejection_rules=rejection_rules,
                 evidence_count=evidence_created,
+                engagement_model=v2.engagement_model,
+                employment_term=v2.employment_term,
+                delivery_mode=v2.delivery_mode,
+                scope_type=v2.scope_type,
+                duration_bucket=v2.duration_bucket,
+                eligibility_status=v2.eligibility_status,
+                eligibility_reason_codes=v2.eligibility_reason_codes,
             )
 
         await session.flush()
@@ -205,6 +258,10 @@ class EligibilityEvaluator:
                 "remote_status": job.remote_status.value,
                 "engagement_type": job.engagement_type.value,
                 "budget_status": job.budget_status.value,
+                "engagement_model": v2.engagement_model.value,
+                "delivery_mode": v2.delivery_mode.value,
+                "duration_bucket": v2.duration_bucket.value,
+                "eligibility_status": v2.eligibility_status.value,
             },
         )
 
@@ -218,4 +275,11 @@ class EligibilityEvaluator:
             budget_status=job.budget_status,
             rejection_rules=[],
             evidence_count=evidence_created,
+            engagement_model=v2.engagement_model,
+            employment_term=v2.employment_term,
+            delivery_mode=v2.delivery_mode,
+            scope_type=v2.scope_type,
+            duration_bucket=v2.duration_bucket,
+            eligibility_status=v2.eligibility_status,
+            eligibility_reason_codes=v2.eligibility_reason_codes,
         )

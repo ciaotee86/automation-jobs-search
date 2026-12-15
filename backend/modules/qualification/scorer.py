@@ -12,18 +12,28 @@ from backend.db.models.enums import (
     BudgetStatus,
     CapabilityLevel,
     ContactStatus,
+    DeliveryMode,
     DemandType,
     Disposition,
+    DurationBucket,
+    EligibilityStatus,
+    EngagementModel,
     EngagementType,
     HiringStatus,
     RemoteStatus,
 )
 from backend.db.models.job import Job, JobAnalysis, JobEvidence
 from backend.db.models.outreach import Contact
-from backend.modules.eligibility.rules import detect_hard_reject_rules
+from backend.modules.eligibility.rules import (
+    detect_contract_to_hire,
+    detect_hard_reject_rules,
+    has_freelance_evidence,
+)
 
 SCORE_VERSION = "score-rubric.v1"
 RULE_VERSION = "eligibility-rules.v1"
+SCORE_VERSION_V2 = "score-rubric.v2"
+RULE_VERSION_V2 = "eligibility-rules.v2"
 
 BUDGET_UNKNOWN_NEUTRAL_SCORE = Decimal("7.50")
 
@@ -225,7 +235,7 @@ def _score_demand(
     evidences: Sequence[JobEvidence],
 ) -> tuple[Decimal, dict[str, Any]]:
     raw_demand = str(analysis_json.get("demand_type") or "").strip().upper()
-    demand_type = job.demand_type
+    demand_type = job.demand_type or DemandType.UNKNOWN
     if demand_type == DemandType.UNKNOWN and raw_demand in {"ACTIVE", "POTENTIAL"}:
         demand_type = DemandType(raw_demand)
 
@@ -298,32 +308,167 @@ def _score_contact(
     return Decimal("0.00"), {"contact_status": "UNKNOWN"}
 
 
+def _norm_enum_str(val: Any) -> str | None:
+    if val is None:
+        return None
+    if hasattr(val, "value"):
+        return str(val.value).strip().lower()
+    cleaned = str(val).strip().lower()
+    return cleaned or None
+
+
+def _is_confirmed_freelance(
+    job: Job,
+    analysis_json: dict[str, Any],
+) -> bool:
+    eng_model = _norm_enum_str(job.engagement_model) or _norm_enum_str(
+        analysis_json.get("engagement_model")
+    )
+    if eng_model == "employee" or job.engagement_type == EngagementType.FULL_TIME:
+        return False
+    if eng_model in {"freelance_project", "freelance_contract"}:
+        return True
+    if job.engagement_type in {EngagementType.FREELANCE, EngagementType.PROJECT}:
+        return True
+    if has_freelance_evidence(f"{job.title}\n{job.description}") is not None:
+        return True
+    freelance_ev = analysis_json.get("freelance_evidence")
+    if isinstance(freelance_ev, list) and len(freelance_ev) > 0:
+        return True
+    return False
+
+
+def _evaluate_hard_exclusions(
+    job: Job,
+    analysis_json: dict[str, Any],
+) -> list[str]:
+    hard_findings = detect_hard_reject_rules(
+        title=job.title,
+        description=job.description,
+        country_code=job.country_code,
+        location_text=job.location_text,
+        remote_status=job.remote_status,
+        engagement_type=job.engagement_type,
+        duration_min_days=job.duration_min_days,
+        duration_max_days=job.duration_max_days,
+        duration_bucket=job.duration_bucket,
+        engagement_model=job.engagement_model,
+        delivery_mode=job.delivery_mode,
+    )
+    hard_rules = list(dict.fromkeys(f.rule_code for f in hard_findings))
+    if job.hiring_status in _CLOSED_HIRING_STATUSES:
+        hard_rules.append(f"HIRING_{job.hiring_status.value}")
+
+    if job.eligibility_status == EligibilityStatus.REJECT:
+        if "ELIGIBILITY_REJECT" not in hard_rules:
+            hard_rules.append("ELIGIBILITY_REJECT")
+
+    ai_eng_model = _norm_enum_str(analysis_json.get("engagement_model")) or _norm_enum_str(
+        job.engagement_model
+    )
+    if ai_eng_model == "employee" and "FULL_TIME_ROLE" not in hard_rules:
+        hard_rules.append("AI_ENGAGEMENT_EMPLOYEE")
+
+    ai_emp_term = _norm_enum_str(analysis_json.get("employment_term")) or _norm_enum_str(
+        job.employment_term
+    )
+    if ai_emp_term in {"ongoing", "permanent"}:
+        code = f"AI_TERM_{ai_emp_term.upper()}"
+        if code not in hard_rules:
+            hard_rules.append(code)
+
+    ai_scope = _norm_enum_str(analysis_json.get("scope_type")) or _norm_enum_str(job.scope_type)
+    if ai_scope == "ongoing_responsibilities" and "AI_ONGOING_RESPONSIBILITIES" not in hard_rules:
+        hard_rules.append("AI_ONGOING_RESPONSIBILITIES")
+
+    ai_dur_bucket = _norm_enum_str(analysis_json.get("duration_bucket")) or _norm_enum_str(
+        job.duration_bucket
+    )
+    if ai_dur_bucket == "over_8_weeks" and "DURATION_OVER_8_WEEKS" not in hard_rules:
+        hard_rules.append("DURATION_OVER_8_WEEKS")
+
+    ai_delivery = _norm_enum_str(analysis_json.get("delivery_mode")) or _norm_enum_str(
+        job.delivery_mode
+    )
+    if ai_delivery in {"onsite", "hybrid"}:
+        code = "ONSITE_REQUIRED" if ai_delivery == "onsite" else "HYBRID_REQUIRED"
+        if code not in hard_rules:
+            hard_rules.append(code)
+
+    return hard_rules
+
+
 def _score_delivery_fit(
     job: Job,
     analysis_json: dict[str, Any],
+    *,
+    score_version: str = SCORE_VERSION,
+    is_freelance: bool | None = None,
 ) -> tuple[Decimal, dict[str, Any]]:
-    if job.remote_status == RemoteStatus.REMOTE:
-        remote_pts = Decimal("4.00")
-    elif job.remote_status == RemoteStatus.UNKNOWN:
-        remote_pts = Decimal("2.00")
-    elif job.remote_status == RemoteStatus.HYBRID:
-        remote_pts = Decimal("1.00")
-    else:
-        remote_pts = Decimal("0.00")
-
-    if job.engagement_type in _QUALIFYING_ENGAGEMENT_TYPES:
-        eng_pts = Decimal("3.00")
-    elif job.engagement_type == EngagementType.UNKNOWN:
-        eng_pts = Decimal("1.50")
-    else:
-        eng_pts = Decimal("0.00")
+    confirmed_freelance = (
+        is_freelance if is_freelance is not None else _is_confirmed_freelance(job, analysis_json)
+    )
+    dur_bucket_val = _norm_enum_str(job.duration_bucket) or _norm_enum_str(
+        analysis_json.get("duration_bucket")
+    )
+    delivery_val = _norm_enum_str(job.delivery_mode) or _norm_enum_str(
+        analysis_json.get("delivery_mode")
+    )
+    is_remote = delivery_val == "remote" or job.remote_status == RemoteStatus.REMOTE
 
     duration_obj = analysis_json.get("duration") if isinstance(analysis_json.get("duration"), dict) else {}
     max_days = job.duration_max_days if job.duration_max_days is not None else duration_obj.get("max_days")
-    if max_days is not None:
-        dur_pts = Decimal("3.00") if int(max_days) <= 56 else Decimal("1.00")
+    min_days = job.duration_min_days if job.duration_min_days is not None else duration_obj.get("min_days")
+
+    if score_version == SCORE_VERSION_V2:
+        # Doc 08 §3: never award positive points for remote=true alone when engagement is UNKNOWN/EMPLOYEE.
+        if is_remote and confirmed_freelance and job.engagement_model != EngagementModel.EMPLOYEE:
+            remote_pts = Decimal("4.00")
+        else:
+            remote_pts = Decimal("0.00")
+
+        eng_pts = (
+            Decimal("3.00")
+            if (confirmed_freelance and job.engagement_model != EngagementModel.EMPLOYEE)
+            else Decimal("0.00")
+        )
+
+        if dur_bucket_val in {"micro_1_5_days", "short_1_8_weeks"} or (
+            max_days is not None and int(max_days) <= 56
+        ) or (min_days is not None and max_days is None and int(min_days) <= 56):
+            dur_pts = Decimal("3.00")
+        else:
+            dur_pts = Decimal("0.00")
     else:
-        dur_pts = Decimal("1.50")
+        # Backward-compatible v1 weights, while blocking remote/unknown inflation on unconfirmed UNKNOWN/bare CONTRACT/PART_TIME listings (T11).
+        if (
+            job.engagement_type
+            in {EngagementType.UNKNOWN, EngagementType.CONTRACT, EngagementType.PART_TIME}
+            and not confirmed_freelance
+        ):
+            remote_pts = Decimal("0.00")
+            eng_pts = Decimal("0.00")
+        else:
+            if job.remote_status == RemoteStatus.REMOTE:
+                remote_pts = Decimal("4.00")
+            elif job.remote_status == RemoteStatus.UNKNOWN:
+                remote_pts = Decimal("2.00")
+            elif job.remote_status == RemoteStatus.HYBRID:
+                remote_pts = Decimal("1.00")
+            else:
+                remote_pts = Decimal("0.00")
+
+            if job.engagement_type in _QUALIFYING_ENGAGEMENT_TYPES:
+                eng_pts = Decimal("3.00")
+            else:
+                eng_pts = Decimal("0.00")
+
+        if max_days is not None:
+            dur_pts = Decimal("3.00") if int(max_days) <= 56 else Decimal("1.00")
+        elif dur_bucket_val in {"micro_1_5_days", "short_1_8_weeks"}:
+            dur_pts = Decimal("3.00")
+        else:
+            dur_pts = Decimal("1.50") if confirmed_freelance else Decimal("0.00")
 
     risk_penalty = Decimal("0.00")
     risks = analysis_json.get("risks")
@@ -339,8 +484,24 @@ def _score_delivery_fit(
 
     score = _clamp(_q2(remote_pts + eng_pts + dur_pts - risk_penalty), Decimal("0.00"), Decimal("10.00"))
     return score, {
-        "remote_status": job.remote_status.value,
-        "engagement_type": job.engagement_type.value,
+        "remote_status": (
+            job.remote_status.value
+            if job.remote_status is not None
+            else RemoteStatus.UNKNOWN.value
+        ),
+        "delivery_mode": delivery_val or DeliveryMode.UNKNOWN.value,
+        "engagement_type": (
+            job.engagement_type.value
+            if job.engagement_type is not None
+            else EngagementType.UNKNOWN.value
+        ),
+        "engagement_model": (
+            job.engagement_model.value
+            if job.engagement_model is not None
+            else EngagementModel.UNKNOWN.value
+        ),
+        "confirmed_freelance": confirmed_freelance,
+        "duration_bucket": dur_bucket_val or DurationBucket.UNKNOWN.value,
         "max_days": max_days,
         "risk_penalty": float(risk_penalty),
     }
@@ -356,19 +517,29 @@ def compute_job_score(
     score_version: str = SCORE_VERSION,
     rule_version: str = RULE_VERSION,
 ) -> ScoringBreakdownResult:
-    """Compute the deterministic 100-point rubric score and disposition."""
+    """Compute the deterministic 100-point rubric score and disposition (hard exclusions first)."""
     analysis_json: dict[str, Any] = (
         dict(analysis.result_json)
         if analysis is not None and isinstance(analysis.result_json, dict)
         else {}
     )
 
+    # 1. Run hard exclusions FIRST before disposition qualification.
+    hard_rules = _evaluate_hard_exclusions(job, analysis_json)
+    hard_override_rejected = bool(hard_rules)
+    confirmed_freelance = _is_confirmed_freelance(job, analysis_json)
+
     skill_fit, skill_detail = _score_skill_fit(job, analysis_json, capabilities)
     scope, scope_detail = _score_scope_clarity(job, analysis_json, evidences)
     demand, demand_detail = _score_demand(job, analysis_json, evidences)
     budget, budget_detail = _score_budget(job, analysis_json)
     contact, contact_detail = _score_contact(job, contacts)
-    delivery, delivery_detail = _score_delivery_fit(job, analysis_json)
+    delivery, delivery_detail = _score_delivery_fit(
+        job,
+        analysis_json,
+        score_version=score_version,
+        is_freelance=confirmed_freelance,
+    )
 
     total = _clamp(
         _q2(skill_fit + scope + demand + budget + contact + delivery),
@@ -376,34 +547,55 @@ def compute_job_score(
         Decimal("100.00"),
     )
 
-    if total >= Decimal("80.00"):
-        disposition = Disposition.PRIORITY
-    elif total >= Decimal("60.00"):
-        disposition = Disposition.REVIEW
-    else:
-        disposition = Disposition.REJECT
-
-    hard_findings = detect_hard_reject_rules(
-        title=job.title,
-        description=job.description,
-        country_code=job.country_code,
-        location_text=job.location_text,
-        remote_status=job.remote_status,
-        engagement_type=job.engagement_type,
-    )
-    hard_rules = list(dict.fromkeys(f.rule_code for f in hard_findings))
-    if job.hiring_status in _CLOSED_HIRING_STATUSES:
-        hard_rules.append(f"HIRING_{job.hiring_status.value}")
-
-    hard_override_rejected = bool(hard_rules)
+    review_cap_reasons: list[str] = []
     if hard_override_rejected:
         disposition = Disposition.REJECT
+    else:
+        if total >= Decimal("80.00"):
+            disposition = Disposition.PRIORITY
+        elif total >= Decimal("60.00"):
+            disposition = Disposition.REVIEW
+        else:
+            disposition = Disposition.REJECT
+
+        # CRITICAL Disposition Cap (Doc 05 §2 & Doc 11 T09, T11):
+        duration_obj = (
+            analysis_json.get("duration")
+            if isinstance(analysis_json.get("duration"), dict)
+            else {}
+        )
+        has_duration_bounds = (
+            job.duration_min_days is not None
+            or job.duration_max_days is not None
+            or duration_obj.get("min_days") is not None
+            or duration_obj.get("max_days") is not None
+        )
+        dur_bucket_val = _norm_enum_str(job.duration_bucket) or _norm_enum_str(
+            analysis_json.get("duration_bucket")
+        )
+        has_known_duration = has_duration_bounds or (
+            dur_bucket_val in {"micro_1_5_days", "short_1_8_weeks", "over_8_weeks"}
+        )
+
+        if not confirmed_freelance:
+            review_cap_reasons.append("ENGAGEMENT_MODEL_UNCONFIRMED")
+        if not has_known_duration:
+            review_cap_reasons.append("DURATION_UNKNOWN")
+        if detect_contract_to_hire(f"{job.title}\n{job.description}") is not None:
+            review_cap_reasons.append("CONTRACT_TO_HIRE_SIGNAL")
+        if score_version == SCORE_VERSION_V2 and job.eligibility_status == EligibilityStatus.REVIEW:
+            review_cap_reasons.append("ELIGIBILITY_STATUS_REVIEW")
+
+        if disposition == Disposition.PRIORITY and review_cap_reasons:
+            disposition = Disposition.REVIEW
 
     reason_json: dict[str, Any] = {
         "score_version": score_version,
         "rule_version": rule_version,
         "hard_override_rejected": hard_override_rejected,
         "hard_rejection_rules": hard_rules,
+        "review_cap_reasons": review_cap_reasons,
+        "confirmed_freelance": confirmed_freelance,
         "components": {
             "skill_fit": {"score": float(skill_fit), "max": 30, **skill_detail},
             "scope_clarity": {"score": float(scope), "max": 20, **scope_detail},

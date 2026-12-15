@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import uuid
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.config import Settings, get_settings
@@ -16,9 +16,12 @@ from backend.db.base import utc_now
 from backend.db.models.enums import (
     ContactStatus,
     DraftStatus,
+    EngagementModel,
+    EngagementType,
     JobLifecycleStatus,
     OutreachMode,
     ReplyStatus,
+    SourceFitStatus,
     SourceHealthStatus,
 )
 from backend.db.models.job import Job, JobAnalysis, PriorityQueueItem
@@ -28,6 +31,7 @@ from backend.db.models.source import RawRecord, Source, SourceRun
 from backend.modules.outreach.policy_gate import OutreachPolicyGate
 from backend.modules.queueing.redis_client import RedisClientWrapper
 from backend.modules.queueing.worker import WORKER_HEARTBEAT_KEY
+from backend.modules.sources.policy import compute_recommended_source_fit_status
 
 _RANGE_DELTAS: dict[str, timedelta] = {
     "24h": timedelta(hours=24),
@@ -258,12 +262,12 @@ class ReportingService:
             return []
 
         source_ids = [src.id for src in sources]
-        job_counts = (
+        lifecycle_counts = (
             await session.execute(
                 select(
                     Job.primary_source_id,
                     Job.lifecycle_status,
-                    func.count(),
+                    func.count(Job.id),
                 )
                 .where(
                     Job.primary_source_id.in_(source_ids),
@@ -277,13 +281,33 @@ class ReportingService:
         discovered_by_src: dict[uuid.UUID, int] = {}
         qualified_by_src: dict[uuid.UUID, int] = {}
         rejected_by_src: dict[uuid.UUID, int] = {}
-        for src_id, lc_status, cnt in job_counts:
+        for src_id, lc_status, cnt in lifecycle_counts:
             c = int(cnt or 0)
             discovered_by_src[src_id] = discovered_by_src.get(src_id, 0) + c
             if lc_status in _QUALIFIED_STATUSES:
                 qualified_by_src[src_id] = qualified_by_src.get(src_id, 0) + c
             elif lc_status == JobLifecycleStatus.REJECTED:
                 rejected_by_src[src_id] = rejected_by_src.get(src_id, 0) + c
+
+        emp_rejected_rows = (
+            await session.execute(
+                select(Job.primary_source_id, func.count(Job.id))
+                .where(
+                    Job.primary_source_id.in_(source_ids),
+                    Job.created_at >= range_start,
+                    Job.created_at <= range_end,
+                    Job.lifecycle_status == JobLifecycleStatus.REJECTED,
+                    or_(
+                        Job.engagement_model == EngagementModel.EMPLOYEE,
+                        Job.engagement_type == EngagementType.FULL_TIME,
+                    ),
+                )
+                .group_by(Job.primary_source_id)
+            )
+        ).all()
+        emp_rejected_by_src: dict[uuid.UUID, int] = {
+            src_id: int(cnt or 0) for src_id, cnt in emp_rejected_rows
+        }
 
         runs = list(
             (
@@ -309,11 +333,27 @@ class ReportingService:
             discovered_count = discovered_by_src.get(src.id, 0)
             qualified_count = qualified_by_src.get(src.id, 0)
             rejected_count = rejected_by_src.get(src.id, 0)
+            emp_rejected_count = emp_rejected_by_src.get(src.id, 0)
             src_runs = runs_by_src.get(src.id, [])
             total_runs = len(src_runs)
             failed_runs = sum(1 for r in src_runs if r.status == "FAILED")
             raw_error = next((r.error_summary for r in src_runs if r.error_summary), None)
             recent_error = redact_string(raw_error) if raw_error else None
+            qual_rate_pct = _pct(qualified_count, discovered_count)
+            emp_rej_rate_pct = _pct(emp_rejected_count, discovered_count)
+            recommended_fit = compute_recommended_source_fit_status(
+                total_jobs=discovered_count,
+                qualified_count=qualified_count,
+                employee_rejected_count=emp_rejected_count,
+                qualification_rate_pct=qual_rate_pct,
+                employee_rejection_rate_pct=emp_rej_rate_pct,
+            )
+            explicit_fit = getattr(src, "source_fit_status", SourceFitStatus.UNKNOWN) or SourceFitStatus.UNKNOWN
+            effective_fit = (
+                explicit_fit
+                if explicit_fit != SourceFitStatus.UNKNOWN
+                else recommended_fit
+            )
 
             results.append(
                 {
@@ -324,14 +364,21 @@ class ReportingService:
                     "policy_status": src.policy_status.value,
                     "enabled": bool(src.enabled),
                     "health_status": src.health_status.value,
+                    "source_fit_status": effective_fit.value,
+                    "recommended_source_fit_status": recommended_fit.value,
+                    "target_markets": list(getattr(src, "target_markets_json", None) or []),
+                    "languages": list(getattr(src, "languages_json", None) or []),
+                    "project_types_supported": list(getattr(src, "project_types_json", None) or []),
                     "last_attempt_at": src.last_attempt_at.isoformat() if src.last_attempt_at else None,
                     "last_success_at": src.last_success_at.isoformat() if src.last_success_at else None,
                     "next_scan_at": src.next_scan_at.isoformat() if src.next_scan_at else None,
                     "discovered_count": discovered_count,
                     "qualified_count": qualified_count,
                     "rejected_count": rejected_count,
-                    "qualification_rate_pct": _pct(qualified_count, discovered_count),
+                    "employee_rejected_count": emp_rejected_count,
+                    "qualification_rate_pct": qual_rate_pct,
                     "noise_rate_pct": _pct(rejected_count, discovered_count),
+                    "employee_rejection_rate_pct": emp_rej_rate_pct,
                     "failure_rate_pct": _pct(failed_runs, total_runs),
                     "estimated_cost_usd": 0.0,
                     "recent_error": recent_error,

@@ -33,6 +33,7 @@ import type {
   SourceHealthItem,
   SourceRecord,
   SourceRunRecord,
+  SourceUpdateInput,
   SuppressionCreateInput,
   SuppressionEntryRecord,
   SystemSettingsPatchInput,
@@ -611,7 +612,7 @@ export const apiClient = {
         body,
       });
     },
-    update(id: string, body: Partial<SourceRecord>) {
+    update(id: string, body: SourceUpdateInput) {
       return apiRequest<SourceRecord>(`/sources/${encodeURIComponent(id)}`, {
         method: "PATCH",
         body,

@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 INPUT_SCHEMA_VERSION: Literal["job-analysis-input.v1"] = "job-analysis-input.v1"
 OUTPUT_SCHEMA_VERSION: Literal["job-analysis-output.v1"] = "job-analysis-output.v1"
+OUTPUT_SCHEMA_VERSION_V2: Literal["job-analysis-output.v2"] = "job-analysis-output.v2"
 MAX_BATCH_JOBS = 30
 
 DemandTypeLiteral = Literal["active", "potential", "unknown"]
@@ -19,6 +20,19 @@ EngagementTypeLiteral = Literal[
     "freelance", "contract", "project", "part_time", "full_time", "unknown"
 ]
 RemoteStatusLiteral = Literal["remote", "hybrid", "onsite", "unknown"]
+EngagementModelLiteral = Literal[
+    "freelance_project", "freelance_contract", "employee", "unknown"
+]
+EmploymentTermLiteral = Literal[
+    "one_off", "short_term", "ongoing", "permanent", "unknown"
+]
+DeliveryModeLiteral = Literal["remote", "onsite", "hybrid", "unknown"]
+ScopeTypeLiteral = Literal[
+    "defined_deliverables", "ongoing_responsibilities", "mixed", "unknown"
+]
+DurationBucketLiteral = Literal[
+    "micro_1_5_days", "short_1_8_weeks", "over_8_weeks", "unknown"
+]
 BudgetStatusLiteral = Literal["known", "unknown", "not_applicable"]
 CapabilityFitLiteral = Literal["strong", "partial", "weak", "none", "unknown"]
 RiskSeverityLiteral = Literal["low", "medium", "high", "critical"]
@@ -196,6 +210,57 @@ class JobAnalysisOutputEnvelope(BaseModel):
 
     schema_version: Literal["job-analysis-output.v1"] = OUTPUT_SCHEMA_VERSION
     results: list[JobAnalysisResultItem] = Field(default_factory=list)
+
+
+class JobAnalysisResultItemV2(BaseModel):
+    """Strictly validated v2 per-job extraction result with independent taxonomy axes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    job_id: UUID
+    engagement_model: EngagementModelLiteral = "unknown"
+    employment_term: EmploymentTermLiteral = "unknown"
+    delivery_mode: DeliveryModeLiteral = "unknown"
+    scope_type: ScopeTypeLiteral = "unknown"
+    duration_bucket: DurationBucketLiteral = "unknown"
+    demand_type: DemandTypeLiteral = "unknown"
+    required_skills: list[RequiredSkillItem] = Field(default_factory=list)
+    deliverables: list[str] = Field(default_factory=list)
+    ongoing_responsibilities: list[str] = Field(default_factory=list)
+    freelance_evidence: list[str] = Field(default_factory=list)
+    employment_evidence: list[str] = Field(default_factory=list)
+    onsite_travel_evidence: list[str] = Field(default_factory=list)
+    location_evidence: list[str] = Field(default_factory=list)
+    duration: DurationEstimate = Field(default_factory=DurationEstimate)
+    budget: BudgetEstimate = Field(default_factory=BudgetEstimate)
+    capability_matches: list[CapabilityMatchItem] = Field(default_factory=list)
+    risks: list[RiskItem] = Field(default_factory=list)
+    missing_information: list[str] = Field(default_factory=list)
+    classification_reason: str = Field(default="", max_length=2000)
+    confidence: float = Field(ge=0.0, le=1.0)
+    evidence_ids: list[str] = Field(default_factory=list)
+
+    @field_validator(
+        "engagement_model",
+        "employment_term",
+        "delivery_mode",
+        "scope_type",
+        "duration_bucket",
+        "demand_type",
+        mode="before",
+    )
+    @classmethod
+    def _normalize_enums(cls, value: Any) -> Any:
+        return _normalize_enum_token(value)
+
+
+class JobAnalysisOutputEnvelopeV2(BaseModel):
+    """Versioned v2 batch output envelope returned by Gemini initial analysis."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["job-analysis-output.v2"] = OUTPUT_SCHEMA_VERSION_V2
+    results: list[JobAnalysisResultItemV2] = Field(default_factory=list)
 
 
 def compute_input_hash(

@@ -21,6 +21,9 @@ class AccessMethod(str, Enum):
     RSS = "RSS"
     PUBLIC_WEB = "PUBLIC_WEB"
     MANUAL_IMPORT = "MANUAL_IMPORT"
+    AUTHORIZED_ALERT = "AUTHORIZED_ALERT"
+    PUBLIC_WEB_APPROVED = "PUBLIC_WEB_APPROVED"
+    MOCK_FIXTURE = "MOCK_FIXTURE"
 
 
 class SourceType(str, Enum):
@@ -31,6 +34,20 @@ class SourceType(str, Enum):
     COMMUNITY = "COMMUNITY"
     COMPANY_SITE = "COMPANY_SITE"
     RFP = "RFP"
+    PROJECT_MARKETPLACE = "PROJECT_MARKETPLACE"
+    SHORT_TERM_CONTRACT_BOARD = "SHORT_TERM_CONTRACT_BOARD"
+    RFP_RFQ = "RFP_RFQ"
+    COMPANY_PROJECT_PAGE = "COMPANY_PROJECT_PAGE"
+    OTHER = "OTHER"
+
+
+class SourceFitStatus(str, Enum):
+    """Observed opportunity fit quality of a registered source."""
+
+    UNKNOWN = "UNKNOWN"
+    HIGH_FIT = "HIGH_FIT"
+    LOW_FIT = "LOW_FIT"
+    EMPLOYMENT_HEAVY = "EMPLOYMENT_HEAVY"
 
 
 class SourceHealthStatus(str, Enum):
@@ -68,6 +85,60 @@ class EngagementType(str, Enum):
     PART_TIME = "PART_TIME"
     FULL_TIME = "FULL_TIME"
     UNKNOWN = "UNKNOWN"
+
+
+class EngagementModel(str, Enum):
+    """Independent v2 engagement model dimension."""
+
+    FREELANCE_PROJECT = "FREELANCE_PROJECT"
+    FREELANCE_CONTRACT = "FREELANCE_CONTRACT"
+    EMPLOYEE = "EMPLOYEE"
+    UNKNOWN = "UNKNOWN"
+
+
+class EmploymentTerm(str, Enum):
+    """Independent v2 engagement/employment term dimension."""
+
+    ONE_OFF = "ONE_OFF"
+    SHORT_TERM = "SHORT_TERM"
+    ONGOING = "ONGOING"
+    PERMANENT = "PERMANENT"
+    UNKNOWN = "UNKNOWN"
+
+
+class DeliveryMode(str, Enum):
+    """Independent v2 work delivery mode dimension."""
+
+    REMOTE = "REMOTE"
+    ONSITE = "ONSITE"
+    HYBRID = "HYBRID"
+    UNKNOWN = "UNKNOWN"
+
+
+class ScopeType(str, Enum):
+    """Independent v2 work scope boundary dimension."""
+
+    DEFINED_DELIVERABLES = "DEFINED_DELIVERABLES"
+    ONGOING_RESPONSIBILITIES = "ONGOING_RESPONSIBILITIES"
+    MIXED = "MIXED"
+    UNKNOWN = "UNKNOWN"
+
+
+class DurationBucket(str, Enum):
+    """Independent v2 engagement duration bucket dimension."""
+
+    MICRO_1_5_DAYS = "MICRO_1_5_DAYS"
+    SHORT_1_8_WEEKS = "SHORT_1_8_WEEKS"
+    OVER_8_WEEKS = "OVER_8_WEEKS"
+    UNKNOWN = "UNKNOWN"
+
+
+class EligibilityStatus(str, Enum):
+    """Deterministic v2 eligibility gate status."""
+
+    ELIGIBLE = "ELIGIBLE"
+    REVIEW = "REVIEW"
+    REJECT = "REJECT"
 
 
 class BudgetStatus(str, Enum):
@@ -173,9 +244,14 @@ __all__ = [
     "BudgetStatus",
     "CapabilityLevel",
     "ContactStatus",
+    "DeliveryMode",
     "DemandType",
     "Disposition",
     "DraftStatus",
+    "DurationBucket",
+    "EligibilityStatus",
+    "EmploymentTerm",
+    "EngagementModel",
     "EngagementType",
     "HiringStatus",
     "JobLifecycleStatus",
@@ -183,6 +259,8 @@ __all__ = [
     "PolicyStatus",
     "RemoteStatus",
     "ReplyStatus",
+    "ScopeType",
+    "SourceFitStatus",
     "SourceHealthStatus",
     "SourceType",
 ]

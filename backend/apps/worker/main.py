@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import math
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from arq import cron
 from sqlalchemy import delete, select
@@ -23,8 +24,12 @@ from backend.integrations.gemini.client import GeminiClient, GoogleGenAIClient
 from backend.integrations.gemini.pool import build_gemini_client
 from backend.integrations.gmail.client import GoogleGmailClient
 from backend.integrations.source_adapters.registry import build_adapter_for_source
+from backend.modules.analysis.batcher import DynamicBatcher
 from backend.modules.analysis.deep_analyzer import DeepAnalyzer
-from backend.modules.analysis.processor import BatchAnalysisProcessor
+from backend.modules.analysis.processor import (
+    BatchAnalysisProcessor,
+    _format_capability_catalog,
+)
 from backend.modules.analysis.schemas import JobAnalysisInputItem
 from backend.modules.audit.service import record_audit_event
 from backend.modules.contacts.service import ContactService
@@ -51,6 +56,60 @@ def _build_worker_gemini_client(cfg: Settings, ctx: dict[str, Any]) -> GeminiCli
     if GoogleGenAIClient is not _DEFAULT_GOOGLE_GENAI_CLIENT:
         return GoogleGenAIClient(settings=cfg)
     return build_gemini_client(cfg, redis_client=ctx.get("redis_wrapper"))
+
+
+def _resolve_classifier_v2_mode(cfg: Settings) -> str:
+    mode = str(getattr(cfg, "classifier_v2_mode", "shadow") or "shadow").strip().lower()
+    return mode if mode in {"off", "shadow", "active"} else "shadow"
+
+
+async def _run_shadow_v2_batch(
+    session: Any,
+    gemini_client: GeminiClient,
+    items: list[JobAnalysisInputItem],
+    *,
+    capabilities: list[Capability],
+    context_label: str,
+) -> None:
+    """Best-effort isolated v2 shadow extraction without failing v1 or mutating Job rows."""
+    if not items:
+        return
+    try:
+        async with session.begin_nested():
+            shadow_batcher = DynamicBatcher.for_schema_version("v2")
+            shadow_processor = BatchAnalysisProcessor(
+                gemini_client,
+                batcher=shadow_batcher,
+                schema_version="v2",
+            )
+            extra_context_tokens = (
+                math.ceil(
+                    len(_format_capability_catalog(capabilities))
+                    / shadow_batcher.chars_per_token
+                )
+                if capabilities
+                else 0
+            )
+            for sub_batch in shadow_batcher.create_batches(
+                items,
+                extra_context_tokens=extra_context_tokens,
+            ):
+                await shadow_processor.process_batch_once(
+                    session,
+                    sub_batch,
+                    capabilities=capabilities,
+                    shadow_mode=True,
+                    update_job_fields=False,
+                )
+    except Exception as exc:
+        logger.warning(
+            "Shadow v2 batch analysis failed; keeping primary v1 results",
+            extra={
+                "context": context_label,
+                "item_count": len(items),
+                "error_type": type(exc).__name__,
+            },
+        )
 
 
 def _extract_setting(raw: Any) -> Any:
@@ -200,7 +259,14 @@ async def run_ai_batch_tick(ctx: dict[str, Any]) -> dict[str, Any]:
             for j in jobs
         ]
         BATCH_COMMIT_SIZE = 5
-        processor = BatchAnalysisProcessor(_build_worker_gemini_client(cfg, ctx))
+        v2_mode = _resolve_classifier_v2_mode(cfg)
+        gemini_client = _build_worker_gemini_client(cfg, ctx)
+        primary_schema: Literal["v1", "v2"] = "v2" if v2_mode == "active" else "v1"
+        processor = BatchAnalysisProcessor(
+            gemini_client,
+            batcher=DynamicBatcher.for_schema_version(primary_schema),
+            schema_version=primary_schema,
+        )
         total_succeeded = 0
         total_ai_failed = 0
 
@@ -211,10 +277,22 @@ async def run_ai_batch_tick(ctx: dict[str, Any]) -> dict[str, Any]:
                 chunk,
                 capabilities=capabilities,
                 commit=False,
+                shadow_mode=False,
             )
 
             for job_id in summary.succeeded_ids:
-                await QualificationService.score_job(session, job_id)
+                await QualificationService.score_job(session, job_id, settings=cfg)
+
+            if v2_mode == "shadow" and summary.succeeded_ids:
+                succeeded_set = set(summary.succeeded_ids)
+                shadow_items = [item for item in chunk if item.job_id in succeeded_set]
+                await _run_shadow_v2_batch(
+                    session,
+                    gemini_client,
+                    shadow_items,
+                    capabilities=capabilities,
+                    context_label="run_ai_batch_tick",
+                )
 
             await session.commit()
             total_succeeded += len(summary.succeeded_ids)
@@ -535,24 +613,39 @@ async def run_dlq_retry_tick(ctx: dict[str, Any]) -> dict[str, Any]:
                     job = await session.get(Job, job_id)
                     if job is None:
                         raise ValueError(f"Job {dlq_item.entity_id} not found.")
-                    processor = BatchAnalysisProcessor(_build_worker_gemini_client(cfg, ctx))
+                    v2_mode = _resolve_classifier_v2_mode(cfg)
+                    gemini_client = _build_worker_gemini_client(cfg, ctx)
+                    primary_schema: Literal["v1", "v2"] = "v2" if v2_mode == "active" else "v1"
+                    input_item = JobAnalysisInputItem(
+                        job_id=job.id,
+                        source_id=job.primary_source_id,
+                        title=job.title,
+                        description=job.description,
+                    )
+                    processor = BatchAnalysisProcessor(
+                        gemini_client,
+                        batcher=DynamicBatcher.for_schema_version(primary_schema),
+                        schema_version=primary_schema,
+                    )
                     summary = await processor.process_with_retries(
                         session,
-                        [
-                            JobAnalysisInputItem(
-                                job_id=job.id,
-                                source_id=job.primary_source_id,
-                                title=job.title,
-                                description=job.description,
-                            )
-                        ],
+                        [input_item],
                         capabilities=capabilities,
                         max_retries=1,
                         commit=False,
+                        shadow_mode=False,
                     )
                     if job.id not in summary.succeeded_ids:
                         raise RuntimeError("Batch analysis retry did not succeed.")
-                    await QualificationService.score_job(session, job.id)
+                    await QualificationService.score_job(session, job.id, settings=cfg)
+                    if v2_mode == "shadow":
+                        await _run_shadow_v2_batch(
+                            session,
+                            gemini_client,
+                            [input_item],
+                            capabilities=capabilities,
+                            context_label="run_dlq_retry_tick",
+                        )
                 elif task == "deep_analysis":
                     if not cfg.get_gemini_api_keys():
                         raise RuntimeError("Gemini API keys not configured for DLQ retry.")

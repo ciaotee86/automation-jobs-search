@@ -12,6 +12,7 @@ from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 OutreachModeLiteral = Literal["shadow", "approval", "auto"]
+ClassifierV2ModeLiteral = Literal["off", "shadow", "active"]
 AppEnvLiteral = Literal["local", "staging", "production"]
 
 _TRUTHY_STRINGS = frozenset({"1", "true", "yes", "on"})
@@ -208,6 +209,10 @@ class Settings(BaseSettings):
         default="shadow",
         validation_alias=AliasChoices("OUTREACH_MODE", "outreach_mode"),
     )
+    classifier_v2_mode: ClassifierV2ModeLiteral = Field(
+        default="shadow",
+        validation_alias=AliasChoices("CLASSIFIER_V2_MODE", "classifier_v2_mode"),
+    )
     gmail_mcp_allow_send: bool = Field(
         default=False,
         validation_alias=AliasChoices("GMAIL_MCP_ALLOW_SEND", "gmail_mcp_allow_send"),
@@ -296,6 +301,20 @@ class Settings(BaseSettings):
             if normalized in {"shadow", "approval", "auto"}:
                 return normalized
         # Fail closed on unrecognized mode values
+        return "shadow"
+
+    @field_validator("classifier_v2_mode", mode="before")
+    @classmethod
+    def _validate_classifier_v2_mode(cls, value: Any) -> str:
+        if value is None:
+            return "shadow"
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized == "":
+                return "shadow"
+            if normalized in {"off", "shadow", "active"}:
+                return normalized
+        # Fail closed on unrecognized classifier mode values
         return "shadow"
 
     @field_validator("gmail_mcp_allow_send", mode="before")
@@ -409,6 +428,10 @@ class Settings(BaseSettings):
     @property
     def OUTREACH_MODE(self) -> OutreachModeLiteral:
         return self.outreach_mode
+
+    @property
+    def CLASSIFIER_V2_MODE(self) -> ClassifierV2ModeLiteral:
+        return self.classifier_v2_mode
 
     @property
     def GMAIL_MCP_ALLOW_SEND(self) -> bool:

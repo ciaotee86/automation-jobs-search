@@ -48,6 +48,19 @@ const LIFECYCLE_OPTIONS = [
 
 const DISPOSITION_OPTIONS = ["PRIORITY", "REVIEW", "REJECT"];
 const DEMAND_OPTIONS = ["ACTIVE", "POTENTIAL", "UNKNOWN"];
+const ENGAGEMENT_MODEL_OPTIONS = [
+  "FREELANCE_PROJECT",
+  "FREELANCE_CONTRACT",
+  "EMPLOYEE",
+  "UNKNOWN",
+];
+const DURATION_BUCKET_OPTIONS = [
+  "MICRO_1_5_DAYS",
+  "SHORT_1_8_WEEKS",
+  "OVER_8_WEEKS",
+  "UNKNOWN",
+];
+const ELIGIBILITY_OPTIONS = ["ELIGIBLE", "REVIEW", "REJECT"];
 const REMOTE_OPTIONS = ["REMOTE", "HYBRID", "ONSITE", "UNKNOWN"];
 const ENGAGEMENT_OPTIONS = [
   "FREELANCE",
@@ -58,6 +71,26 @@ const ENGAGEMENT_OPTIONS = [
   "UNKNOWN",
 ];
 const CONTACT_OPTIONS = ["GMAIL_READY", "PLATFORM_ONLY", "REJECTED", "UNKNOWN"];
+
+function engagementModelTone(model: string | null | undefined): BadgeTone {
+  if (model === "FREELANCE_PROJECT" || model === "FREELANCE" || model === "PROJECT") {
+    return "success";
+  }
+  if (model === "FREELANCE_CONTRACT" || model === "CONTRACT") {
+    return "info";
+  }
+  if (model === "EMPLOYEE" || model === "FULL_TIME") {
+    return "danger";
+  }
+  return "neutral";
+}
+
+function eligibilityTone(status: string | null | undefined): BadgeTone {
+  if (status === "ELIGIBLE") return "success";
+  if (status === "REVIEW") return "warning";
+  if (status === "REJECT") return "danger";
+  return "neutral";
+}
 
 function dispositionTone(disposition: string | null | undefined): BadgeTone {
   if (disposition === "PRIORITY") return "primary";
@@ -103,6 +136,9 @@ function JobsExplorerInner() {
     country: searchParams.get("country") || undefined,
     remote_status: searchParams.get("remote_status") || undefined,
     engagement_type: searchParams.get("engagement_type") || undefined,
+    engagement_model: searchParams.get("engagement_model") || undefined,
+    eligibility_status: searchParams.get("eligibility_status") || undefined,
+    duration_bucket: searchParams.get("duration_bucket") || undefined,
     contact_status: searchParams.get("contact_status") || undefined,
     source_id: searchParams.get("source_id") || undefined,
     min_score: searchParams.get("min_score") || undefined,
@@ -157,6 +193,9 @@ function JobsExplorerInner() {
         country: searchParams.get("country") || undefined,
         remote_status: searchParams.get("remote_status") || undefined,
         engagement_type: searchParams.get("engagement_type") || undefined,
+        engagement_model: searchParams.get("engagement_model") || undefined,
+        eligibility_status: searchParams.get("eligibility_status") || undefined,
+        duration_bucket: searchParams.get("duration_bucket") || undefined,
         contact_status: searchParams.get("contact_status") || undefined,
         source_id: searchParams.get("source_id") || undefined,
         min_score: searchParams.get("min_score") || undefined,
@@ -309,21 +348,99 @@ function JobsExplorerInner() {
           </div>
         </div>
 
-        <div className="grid gap-2.5 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-7">
+        <div className="grid gap-2.5 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-5">
           <div>
-            <label htmlFor="filter-status" className="t-caption mb-1 block">
-              Lifecycle
+            <label
+              htmlFor="filter-engagement-model"
+              className="t-caption mb-1 block"
+            >
+              Engagement Model
             </label>
             <select
-              id="filter-status"
-              value={filters.status || ""}
+              id="filter-engagement-model"
+              value={filters.engagement_model || ""}
               onChange={(e) =>
-                pushFilterParams({ status: e.target.value || undefined })
+                pushFilterParams({
+                  engagement_model: e.target.value || undefined,
+                })
               }
               className="input-field text-xs"
             >
-              <option value="">All statuses</option>
-              {LIFECYCLE_OPTIONS.map((opt) => (
+              <option value="">All models</option>
+              {ENGAGEMENT_MODEL_OPTIONS.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="filter-duration-bucket"
+              className="t-caption mb-1 block"
+            >
+              Duration Bucket
+            </label>
+            <select
+              id="filter-duration-bucket"
+              value={filters.duration_bucket || ""}
+              onChange={(e) =>
+                pushFilterParams({
+                  duration_bucket: e.target.value || undefined,
+                })
+              }
+              className="input-field text-xs"
+            >
+              <option value="">All durations</option>
+              {DURATION_BUCKET_OPTIONS.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="filter-eligibility"
+              className="t-caption mb-1 block"
+            >
+              Eligibility
+            </label>
+            <select
+              id="filter-eligibility"
+              value={filters.eligibility_status || ""}
+              onChange={(e) =>
+                pushFilterParams({
+                  eligibility_status: e.target.value || undefined,
+                })
+              }
+              className="input-field text-xs"
+            >
+              <option value="">All</option>
+              {ELIGIBILITY_OPTIONS.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="filter-demand" className="t-caption mb-1 block">
+              Demand
+            </label>
+            <select
+              id="filter-demand"
+              value={filters.demand_type || ""}
+              onChange={(e) =>
+                pushFilterParams({ demand_type: e.target.value || undefined })
+              }
+              className="input-field text-xs"
+            >
+              <option value="">All</option>
+              {DEMAND_OPTIONS.map((opt) => (
                 <option key={opt} value={opt}>
                   {opt}
                 </option>
@@ -356,19 +473,19 @@ function JobsExplorerInner() {
           </div>
 
           <div>
-            <label htmlFor="filter-demand" className="t-caption mb-1 block">
-              Demand
+            <label htmlFor="filter-status" className="t-caption mb-1 block">
+              Lifecycle
             </label>
             <select
-              id="filter-demand"
-              value={filters.demand_type || ""}
+              id="filter-status"
+              value={filters.status || ""}
               onChange={(e) =>
-                pushFilterParams({ demand_type: e.target.value || undefined })
+                pushFilterParams({ status: e.target.value || undefined })
               }
               className="input-field text-xs"
             >
-              <option value="">All</option>
-              {DEMAND_OPTIONS.map((opt) => (
+              <option value="">All statuses</option>
+              {LIFECYCLE_OPTIONS.map((opt) => (
                 <option key={opt} value={opt}>
                   {opt}
                 </option>
@@ -378,7 +495,7 @@ function JobsExplorerInner() {
 
           <div>
             <label htmlFor="filter-remote" className="t-caption mb-1 block">
-              Remote
+              Delivery Mode
             </label>
             <select
               id="filter-remote"
@@ -399,7 +516,7 @@ function JobsExplorerInner() {
 
           <div>
             <label htmlFor="filter-engagement" className="t-caption mb-1 block">
-              Engagement
+              Legacy Engagement
             </label>
             <select
               id="filter-engagement"
@@ -532,15 +649,18 @@ function JobsExplorerInner() {
       {jobs.length > 0 ? (
         <section aria-label="Jobs table" className="panel overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[1060px] border-collapse text-left text-xs">
+            <table className="w-full min-w-[1160px] border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-border bg-surface-alt text-[11px] uppercase tracking-wider text-muted">
                   <th className="px-3 py-2.5 font-medium">Title</th>
                   <th className="px-2.5 py-2.5 font-medium">Source</th>
                   <th className="px-2.5 py-2.5 font-medium">Country</th>
                   <th className="px-2.5 py-2.5 font-medium">Demand</th>
-                  <th className="px-2.5 py-2.5 font-medium">Remote / Type</th>
+                  <th className="px-2.5 py-2.5 font-medium">Project Fit</th>
                   <th className="px-2.5 py-2.5 font-medium">Duration</th>
+                  <th className="px-2.5 py-2.5 font-medium">
+                    Delivery / Onsite
+                  </th>
                   <th className="px-2.5 py-2.5 font-medium">Budget</th>
                   <th className="px-2.5 py-2.5 font-medium">
                     Score / Disp
@@ -555,7 +675,15 @@ function JobsExplorerInner() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {jobs.map((job) => (
+                {jobs.map((job) => {
+                  const primaryEngagement =
+                    job.engagement_model || job.engagement_type || "UNKNOWN";
+                  const deliveryValue = (
+                    job.delivery_mode ||
+                    job.remote_status ||
+                    "UNKNOWN"
+                  ).toUpperCase();
+                  return (
                   <tr
                     key={job.id}
                     className="transition-colors hover:bg-surface-alt/60"
@@ -592,15 +720,50 @@ function JobsExplorerInner() {
                       </StatusBadge>
                     </td>
                     <td className="px-2.5 py-2.5">
-                      <div className="font-mono text-ink">
-                        {sanitizeText(job.remote_status)}
+                      <div className="flex flex-wrap items-center gap-1">
+                        <StatusBadge
+                          tone={engagementModelTone(primaryEngagement)}
+                          mono
+                        >
+                          {sanitizeText(primaryEngagement)}
+                        </StatusBadge>
+                        {job.eligibility_status ? (
+                          <StatusBadge
+                            tone={eligibilityTone(job.eligibility_status)}
+                            mono
+                          >
+                            {sanitizeText(job.eligibility_status)}
+                          </StatusBadge>
+                        ) : null}
                       </div>
-                      <div className="text-[11px] text-muted">
-                        {sanitizeText(job.engagement_type)}
+                      <div className="mt-0.5 font-mono text-[11px] text-muted">
+                        scope: {sanitizeText(job.scope_type || "UNKNOWN")}
                       </div>
                     </td>
-                    <td className="t-mono px-2.5 py-2.5 text-muted">
-                      {sanitizeText(job.duration_label || "UNKNOWN")}
+                    <td className="t-mono px-2.5 py-2.5 text-ink">
+                      <div>
+                        {sanitizeText(job.duration_bucket || "UNKNOWN")}
+                      </div>
+                      {job.duration_label ? (
+                        <div className="text-[11px] text-muted">
+                          {sanitizeText(job.duration_label)}
+                        </div>
+                      ) : null}
+                    </td>
+                    <td className="px-2.5 py-2.5">
+                      {deliveryValue === "ONSITE" ? (
+                        <StatusBadge tone="danger" mono>
+                          ONSITE (FLAGGED)
+                        </StatusBadge>
+                      ) : deliveryValue === "HYBRID" ? (
+                        <StatusBadge tone="warning" mono>
+                          HYBRID (FLAGGED)
+                        </StatusBadge>
+                      ) : (
+                        <span className="font-mono text-[11px] text-muted">
+                          {sanitizeText(deliveryValue)}
+                        </span>
+                      )}
                     </td>
                     <td className="px-2.5 py-2.5">
                       <div className="font-mono text-ink">
@@ -646,7 +809,8 @@ function JobsExplorerInner() {
                       {formatUtcDateShort(job.discovered_at, operatorTimezone)}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

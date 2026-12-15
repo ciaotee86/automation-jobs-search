@@ -36,12 +36,18 @@ from backend.db.models.enums import (
     AnalysisKind,
     BudgetStatus,
     ContactStatus,
+    DeliveryMode,
     DemandType,
     Disposition,
+    DurationBucket,
+    EligibilityStatus,
+    EmploymentTerm,
+    EngagementModel,
     EngagementType,
     HiringStatus,
     JobLifecycleStatus,
     RemoteStatus,
+    ScopeType,
 )
 
 if TYPE_CHECKING:
@@ -86,6 +92,10 @@ class Job(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "application_count IS NULL OR application_count >= 0",
             name="application_count_non_negative",
         ),
+        CheckConstraint(
+            "classification_confidence IS NULL OR (classification_confidence >= 0 AND classification_confidence <= 1)",
+            name="classification_confidence_range",
+        ),
         Index(
             "uq_jobs_primary_source_external_id",
             "primary_source_id",
@@ -100,6 +110,12 @@ class Job(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "country_code",
             "engagement_type",
             "remote_status",
+        ),
+        Index(
+            "ix_jobs_v2_taxonomy",
+            "engagement_model",
+            "delivery_mode",
+            "eligibility_status",
         ),
     )
 
@@ -132,6 +148,42 @@ class Job(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=False,
         default=EngagementType.UNKNOWN,
         server_default=EngagementType.UNKNOWN.value,
+    )
+    engagement_model: Mapped[EngagementModel | None] = mapped_column(
+        str_enum(EngagementModel, length=32),
+        nullable=True,
+    )
+    employment_term: Mapped[EmploymentTerm | None] = mapped_column(
+        str_enum(EmploymentTerm, length=32),
+        nullable=True,
+    )
+    delivery_mode: Mapped[DeliveryMode | None] = mapped_column(
+        str_enum(DeliveryMode, length=32),
+        nullable=True,
+    )
+    scope_type: Mapped[ScopeType | None] = mapped_column(
+        str_enum(ScopeType, length=32),
+        nullable=True,
+    )
+    duration_bucket: Mapped[DurationBucket | None] = mapped_column(
+        str_enum(DurationBucket, length=32),
+        nullable=True,
+    )
+    eligibility_status: Mapped[EligibilityStatus | None] = mapped_column(
+        str_enum(EligibilityStatus, length=32),
+        nullable=True,
+    )
+    eligibility_reason_codes_json: Mapped[list[str] | None] = mapped_column(
+        JSONType,
+        nullable=True,
+    )
+    classification_confidence: Mapped[Decimal | None] = mapped_column(
+        Numeric(4, 3),
+        nullable=True,
+    )
+    classification_reason: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
     )
     duration_min_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     duration_max_days: Mapped[int | None] = mapped_column(Integer, nullable=True)

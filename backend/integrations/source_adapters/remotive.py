@@ -148,7 +148,7 @@ class RemotiveAdapter(SourceAdapter):
         )
         published_at = _parse_remotive_datetime(raw_item)
 
-        metadata: dict[str, Any] = {"remote": True}
+        metadata: dict[str, Any] = {}
         if raw_item.get("company_name"):
             metadata["company"] = str(raw_item["company_name"]).strip()
         if raw_item.get("category"):
@@ -159,6 +159,23 @@ class RemotiveAdapter(SourceAdapter):
             metadata["salary_label"] = str(raw_item["salary"]).strip()
         if isinstance(raw_item.get("tags"), list):
             metadata["tags"] = [str(tag).strip() for tag in raw_item["tags"] if str(tag).strip()]
+
+        query_terms = [
+            str(t).strip() for t in (self.config.get("query_terms") or []) if str(t).strip()
+        ]
+        if query_terms:
+            searchable = " ".join(
+                [
+                    title,
+                    description,
+                    str(metadata.get("category") or ""),
+                    " ".join(metadata.get("tags", [])),
+                ]
+            ).lower()
+            matched = [term for term in query_terms if term.lower() in searchable]
+            metadata["query_terms"] = query_terms
+            if matched:
+                metadata["matched_query_terms"] = matched
 
         return AdapterItemDTO(
             source_key=source_key,
@@ -228,6 +245,29 @@ class RemotiveAdapter(SourceAdapter):
                 if pub_dt is None or pub_dt >= since_utc:
                     filtered_rows.append(row)
             job_rows = filtered_rows
+
+        query_terms = [
+            str(t).strip().lower()
+            for t in (self.config.get("query_terms") or [])
+            if str(t).strip()
+        ]
+        if query_terms:
+            job_rows = [
+                row
+                for row in job_rows
+                if any(
+                    term
+                    in " ".join(
+                        [
+                            str(row.get("title") or ""),
+                            str(row.get("description") or ""),
+                            str(row.get("category") or ""),
+                            " ".join(str(tag) for tag in (row.get("tags") or [])),
+                        ]
+                    ).lower()
+                    for term in query_terms
+                )
+            ]
 
         slice_items = job_rows[offset : offset + limit]
         normalized: list[AdapterItemDTO] = []

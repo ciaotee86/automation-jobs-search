@@ -8,9 +8,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import nextConfig from "../next.config";
 import type {
+  AccessMethod,
   DeepAnalysisResult,
   InitialBatchAnalysisResult,
   JobDetail,
+  SourceRecord,
+  SourceType,
 } from "../src/lib/types";
 import {
   sanitizeExternalUrl,
@@ -30,6 +33,7 @@ import { setStoredOperator, setStoredToken, clearAuthSession } from "../src/lib/
 import { AppShell } from "../src/components/AppShell";
 import OutreachPage from "../src/app/outreach/page";
 import SettingsPage from "../src/app/settings/page";
+import SourcesPage from "../src/app/sources/page";
 
 function createMemoryStorage(): Storage {
   const store = new Map<string, string>();
@@ -715,6 +719,135 @@ describe("Gemini key pool normalization and SettingsPage contracts", () => {
       diagnostics.length,
       0,
       `Expected zero TypeScript diagnostics in SettingsPage/api-client/types, got: ${diagnostics
+        .map((d: { messageText: unknown }) => ts.flattenDiagnosticMessageText(d.messageText, "\n"))
+        .join("; ")}`
+    );
+  });
+});
+
+describe("v1.1 Project-First Taxonomy & SourcesPage contracts", () => {
+  it("verifies JobDetailPage v2 taxonomy fields (engagement_model, duration_bucket, freelance_evidence) and SourcesPage PROJECT_MARKETPLACE/AUTHORIZED_ALERT/compliance notice", () => {
+    const sourcesSsrHtml = renderToStaticMarkup(React.createElement(SourcesPage));
+    assert.match(sourcesSsrHtml, /Sources Registry/);
+    assert.match(sourcesSsrHtml, /Loading sources registry/);
+
+    const dashboardRoot = path.resolve("apps/dashboard");
+    const jobDetailPath = path.join(dashboardRoot, "src", "app", "jobs", "[id]", "page.tsx");
+    const sourcesPagePath = path.join(dashboardRoot, "src", "app", "sources", "page.tsx");
+    const typesPath = path.join(dashboardRoot, "src", "lib", "types.ts");
+
+    const jobDetailSource = fs.readFileSync(jobDetailPath, "utf8");
+    const sourcesSource = fs.readFileSync(sourcesPagePath, "utf8");
+
+    for (const v2Field of ["engagement_model", "duration_bucket", "freelance_evidence"]) {
+      assert.equal(
+        jobDetailSource.includes(v2Field),
+        true,
+        `Expected JobDetailPage to render v2 field ${v2Field}`
+      );
+    }
+
+    assert.equal(sourcesSource.includes("PROJECT_MARKETPLACE"), true);
+    assert.equal(sourcesSource.includes("AUTHORIZED_ALERT"), true);
+    assert.match(sourcesSource, /Compliance &amp; Project-Relevance Rules/);
+    assert.match(sourcesSource, /Adding a source does NOT approve it/);
+    assert.match(sourcesSource, /RSS or API access does NOT grant permission/);
+
+    const v2JobSample: JobDetail = {
+      id: "job-v2-1",
+      title: "Fixed-Price FastAPI Project",
+      source_name: "freelancermap",
+      canonical_url: "https://www.freelancermap.com/projects/1",
+      description: "2-week remote fixed-price project with defined deliverables.",
+      demand_type: "ACTIVE",
+      remote_status: "REMOTE",
+      engagement_type: "PROJECT",
+      engagement_model: "FREELANCE_PROJECT",
+      employment_term: "SHORT_TERM",
+      delivery_mode: "REMOTE",
+      scope_type: "DEFINED_DELIVERABLES",
+      duration_bucket: "SHORT_1_8_WEEKS",
+      eligibility_status: "ELIGIBLE",
+      eligibility_reason_codes: ["FREELANCE_ELIGIBLE"],
+      budget_status: "KNOWN",
+      hiring_status: "OPEN",
+      contact_status: "PLATFORM_ONLY",
+      lifecycle_status: "QUALIFIED",
+      discovered_at: "2026-12-15T00:00:00Z",
+      availability_confidence: 0.92,
+      evidences: [],
+      analyses: [
+        {
+          id: "an-v2",
+          analysis_kind: "INITIAL_BATCH",
+          analysis_version: "initial-batch.v2",
+          provider: "gemini",
+          model: "gemini-2.5-flash",
+          prompt_version: "initial-batch-prompt.v2",
+          schema_version: "job-analysis-output.v2",
+          confidence: 0.93,
+          status: "COMPLETED",
+          result_json: {
+            engagement_model: "freelance_project",
+            duration_bucket: "short_1_8_weeks",
+            freelance_evidence: ["fixed-price project"],
+          } satisfies InitialBatchAnalysisResult as Record<string, unknown>,
+          created_at: "2026-12-15T00:01:00Z",
+        },
+      ],
+      contacts: [],
+      notes: [],
+    };
+    assert.equal(v2JobSample.engagement_model, "FREELANCE_PROJECT");
+    assert.equal(v2JobSample.duration_bucket, "SHORT_1_8_WEEKS");
+
+    const sourceType: SourceType = "PROJECT_MARKETPLACE";
+    const accessMethod: AccessMethod = "AUTHORIZED_ALERT";
+    const sampleSource: SourceRecord = {
+      id: "src-v2-1",
+      name: "Workana",
+      source_type: sourceType,
+      base_url: "https://www.workana.com/en/jobs",
+      access_method: accessMethod,
+      policy_status: "PENDING_REVIEW",
+      enabled: false,
+      scan_interval_seconds: 3600,
+      health_status: "HEALTHY",
+      source_fit_status: "UNKNOWN",
+    };
+    assert.equal(sampleSource.source_type, "PROJECT_MARKETPLACE");
+    assert.equal(sampleSource.access_method, "AUTHORIZED_ALERT");
+
+    const require = createRequire(path.join(dashboardRoot, "package.json"));
+    const ts = require(path.join(dashboardRoot, "node_modules", "typescript"));
+    const tsconfigRaw = ts.readConfigFile(
+      path.join(dashboardRoot, "tsconfig.json"),
+      ts.sys.readFile
+    );
+    const parsedConfig = ts.parseJsonConfigFileContent(
+      tsconfigRaw.config,
+      ts.sys,
+      dashboardRoot
+    );
+    const program = ts.createProgram([sourcesPagePath, jobDetailPath, typesPath], {
+      ...parsedConfig.options,
+      typeRoots: [path.join(dashboardRoot, "node_modules", "@types")],
+      noEmit: true,
+    });
+    const diagnostics = ts
+      .getPreEmitDiagnostics(program)
+      .filter((d: { file?: { fileName: string } }) => {
+        const fname = d.file ? path.resolve(d.file.fileName) : "";
+        return (
+          fname === path.resolve(sourcesPagePath) ||
+          fname === path.resolve(jobDetailPath) ||
+          fname === path.resolve(typesPath)
+        );
+      });
+    assert.equal(
+      diagnostics.length,
+      0,
+      `Expected zero TypeScript diagnostics in SourcesPage/JobDetailPage/types, got: ${diagnostics
         .map((d: { messageText: unknown }) => ts.flattenDiagnosticMessageText(d.messageText, "\n"))
         .join("; ")}`
     );

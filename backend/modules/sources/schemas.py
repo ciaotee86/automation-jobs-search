@@ -8,7 +8,13 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from backend.db.models.enums import AccessMethod, PolicyStatus, SourceHealthStatus, SourceType
+from backend.db.models.enums import (
+    AccessMethod,
+    PolicyStatus,
+    SourceFitStatus,
+    SourceHealthStatus,
+    SourceType,
+)
 
 
 class SourceCreateRequest(BaseModel):
@@ -19,6 +25,10 @@ class SourceCreateRequest(BaseModel):
     scan_interval_seconds: int = Field(default=3600, ge=60, le=604800)
     rate_limit_rpm: int | None = Field(default=None, ge=1, le=600)
     policy_evidence_url: str | None = Field(default=None, max_length=2048)
+    source_fit_status: SourceFitStatus = SourceFitStatus.UNKNOWN
+    target_markets: list[str] = Field(default_factory=list)
+    languages: list[str] = Field(default_factory=list)
+    project_types_supported: list[str] = Field(default_factory=list)
     config_json: dict[str, Any] = Field(default_factory=dict)
     reason: str = Field(default="Registered candidate source for policy review", min_length=3, max_length=500)
 
@@ -40,6 +50,10 @@ class SourceUpdateRequest(BaseModel):
     rate_limit_rpm: int | None = Field(default=None, ge=1, le=600)
     policy_evidence_url: str | None = Field(default=None, max_length=2048)
     enabled: bool | None = None
+    source_fit_status: SourceFitStatus | None = None
+    target_markets: list[str] | None = None
+    languages: list[str] | None = None
+    project_types_supported: list[str] | None = None
     config_json: dict[str, Any] | None = None
     reason: str = Field(default="Updated source configuration", min_length=3, max_length=500)
 
@@ -100,9 +114,14 @@ class SourceData(BaseModel):
     next_scan_at: datetime | None = None
     health_status: SourceHealthStatus
     consecutive_failures: int = 0
+    source_fit_status: SourceFitStatus = SourceFitStatus.UNKNOWN
+    target_markets: list[str] = Field(default_factory=list)
+    languages: list[str] = Field(default_factory=list)
+    project_types_supported: list[str] = Field(default_factory=list)
     qualification_rate_pct: float = 0.0
     noise_rate_pct: float = 0.0
     failure_rate_pct: float = 0.0
+    employee_rejection_rate_pct: float = 0.0
     config_json: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime
