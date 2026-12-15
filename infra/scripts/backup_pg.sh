@@ -17,10 +17,24 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 if [[ -f "${PROJECT_ROOT}/.env" ]]; then
-  set -a
-  # shellcheck disable=SC1091
-  source "${PROJECT_ROOT}/.env"
-  set +a
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="${line%$'\r'}"
+    line="${line#$'\xEF\xBB\xBF'}"
+    [[ "${line}" =~ ^[[:space:]]*$ || "${line}" =~ ^[[:space:]]*# ]] && continue
+    line="${line#export }"
+    if [[ "${line}" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+      key="${BASH_REMATCH[1]}"
+      val="${BASH_REMATCH[2]}"
+      if [[ ( "${val}" == \"*\" && "${val}" == *\" ) || ( "${val}" == \'*\' && "${val}" == *\' ) ]]; then
+        val="${val:1:${#val}-2}"
+      fi
+      if [[ -z "${!key+x}" ]]; then
+        export "${key}=${val}"
+      fi
+    elif [[ "${line}" == *=* ]]; then
+      echo "[backup_pg] WARNING: Skipping unparseable .env line: ${line%%=*}" >&2
+    fi
+  done < "${PROJECT_ROOT}/.env"
 fi
 
 COMPOSE_FILE="${COMPOSE_FILE:-${PROJECT_ROOT}/docker-compose.yml}"
@@ -36,6 +50,27 @@ fi
 if [[ ! "${POSTGRES_DB}" =~ ^[A-Za-z0-9_]+$ ]]; then
   echo "[backup_pg] ERROR: Invalid POSTGRES_DB '${POSTGRES_DB}'." >&2
   exit 1
+fi
+if [[ -n "${BACKUP_PG_HOST:-}" && ! "${BACKUP_PG_HOST}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  echo "[backup_pg] ERROR: Invalid BACKUP_PG_HOST '${BACKUP_PG_HOST}'." >&2
+  exit 1
+fi
+BACKUP_PG_PORT="${BACKUP_PG_PORT:-5432}"
+if [[ ! "${BACKUP_PG_PORT}" =~ ^[0-9]+$ ]]; then
+  echo "[backup_pg] ERROR: Invalid BACKUP_PG_PORT '${BACKUP_PG_PORT}'." >&2
+  exit 1
+fi
+
+APP_ENV_NORM="$(printf '%s' "${APP_ENV:-production}" | tr '[:upper:]' '[:lower:]')"
+ALLOW_UNENCRYPTED_NORM="$(printf '%s' "${ALLOW_UNENCRYPTED_BACKUP:-false}" | tr '[:upper:]' '[:lower:]')"
+
+if [[ "${APP_ENV_NORM}" == "production" && -z "${BACKUP_ENCRYPTION_KEY:-}" && "${ALLOW_UNENCRYPTED_NORM}" != "true" ]]; then
+  echo "[backup_pg] ERROR: BACKUP_ENCRYPTION_KEY must be set when APP_ENV=production (or set ALLOW_UNENCRYPTED_BACKUP=true to override)." >&2
+  exit 1
+fi
+
+if [[ "${APP_ENV_NORM}" == "production" && -z "${RCLONE_REMOTE:-}" && -z "${BACKUP_SYNC_CMD:-}" ]]; then
+  echo "[backup_pg] WARNING: Neither RCLONE_REMOTE nor BACKUP_SYNC_CMD is set in production; backup is local-only (not synced off-VPS)." >&2
 fi
 TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 BASE_NAME="${POSTGRES_DB}_${TIMESTAMP}"
@@ -53,10 +88,17 @@ trap cleanup EXIT
 
 echo "[backup_pg] Starting PostgreSQL backup for db='${POSTGRES_DB}' at ${TIMESTAMP}"
 
-docker compose -f "${COMPOSE_FILE}" exec -T postgres \
-  pg_dump -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" \
-  --no-owner --no-privileges --clean --if-exists \
-  | gzip -9 > "${TMP_DUMP}"
+if [[ -n "${BACKUP_PG_HOST:-}" ]]; then
+  pg_dump -h "${BACKUP_PG_HOST}" -p "${BACKUP_PG_PORT}" \
+    -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" \
+    --no-owner --no-privileges --clean --if-exists \
+    | gzip -9 > "${TMP_DUMP}"
+else
+  docker compose -f "${COMPOSE_FILE}" exec -T postgres \
+    pg_dump -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" \
+    --no-owner --no-privileges --clean --if-exists \
+    | gzip -9 > "${TMP_DUMP}"
+fi
 
 if [[ ! -s "${TMP_DUMP}" ]]; then
   echo "[backup_pg] ERROR: Dump file is empty." >&2
@@ -74,7 +116,7 @@ if [[ -n "${BACKUP_ENCRYPTION_KEY:-}" ]]; then
   FINAL_FILE="${ENC_DUMP}"
   echo "[backup_pg] Encrypted backup created: ${FINAL_FILE}"
 else
-  echo "[backup_pg] WARNING: BACKUP_ENCRYPTION_KEY not set; backup stored unencrypted at ${FINAL_FILE}" >&2
+  echo "[backup_pg] WARNING: BACKUP_ENCRYPTION_KEY not set (APP_ENV=${APP_ENV_NORM}, ALLOW_UNENCRYPTED_BACKUP=${ALLOW_UNENCRYPTED_NORM}); backup stored unencrypted at ${FINAL_FILE}" >&2
 fi
 
 chmod 600 "${FINAL_FILE}"
