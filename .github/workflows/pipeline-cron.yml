@@ -1,0 +1,64 @@
+name: Pipeline Cron (Serverless Worker)
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Peak hours (13:00-23:59 GMT+7 / 06:00-16:59 UTC): every 20 minutes
+    - cron: "*/20 6-16 * * *"
+    # Off-peak hours (00:00-12:59 GMT+7 / 17:00-05:59 UTC): every 60 minutes
+    - cron: "0 0-5,17-23 * * *"
+
+concurrency:
+  group: pipeline-cron
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  run-pipeline:
+    name: Run Discovery, AI & Sync Tick
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      APP_ENV: production
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      REDIS_URL: ${{ secrets.REDIS_URL }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
+      GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
+      GEMINI_FALLBACK_MODELS: ${{ vars.GEMINI_FALLBACK_MODELS || '' }}
+      GEMINI_ROTATION_STRATEGY: ${{ vars.GEMINI_ROTATION_STRATEGY || 'sticky' }}
+      TOKEN_ENCRYPTION_KEY: ${{ secrets.TOKEN_ENCRYPTION_KEY }}
+      AUTH_SECRET_KEY: ${{ secrets.AUTH_SECRET_KEY }}
+      OPERATOR_USERNAME: ${{ vars.OPERATOR_USERNAME || 'operator' }}
+      OPERATOR_PASSWORD_HASH: ${{ secrets.OPERATOR_PASSWORD_HASH }}
+      GMAIL_CLIENT_ID: ${{ secrets.GMAIL_CLIENT_ID }}
+      GMAIL_CLIENT_SECRET: ${{ secrets.GMAIL_CLIENT_SECRET }}
+      GMAIL_REFRESH_TOKEN: ${{ secrets.GMAIL_REFRESH_TOKEN }}
+      GMAIL_SENDER_EMAIL: ${{ secrets.GMAIL_SENDER_EMAIL }}
+      OUTREACH_MODE: ${{ vars.OUTREACH_MODE || 'shadow' }}
+      GMAIL_MCP_ALLOW_SEND: ${{ vars.GMAIL_MCP_ALLOW_SEND || 'false' }}
+      OUTREACH_GLOBAL_PAUSE: ${{ vars.OUTREACH_GLOBAL_PAUSE || 'true' }}
+      TIMEZONE: Asia/Ho_Chi_Minh
+      TZ: Asia/Ho_Chi_Minh
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "3"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: pyproject.toml
+
+      - name: Install runtime dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      - name: Run pipeline once
+        run: python infra/scripts/run_pipeline_once.py
