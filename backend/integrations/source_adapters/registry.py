@@ -8,12 +8,16 @@ from backend.core.errors import PolicyViolationError, ValidationFailedError
 from backend.db.models.enums import AccessMethod, PolicyStatus
 from backend.integrations.source_adapters.base import SourceAdapter
 from backend.integrations.source_adapters.mock_fixture import MockFixtureAdapter
+from backend.integrations.source_adapters.remoteok import RemoteOKAdapter
+from backend.integrations.source_adapters.remotive import RemotiveAdapter
 
 if TYPE_CHECKING:
     from backend.db.models import Source
 
 _ADAPTER_FACTORIES: dict[str, type[SourceAdapter]] = {
     "mock_fixture": MockFixtureAdapter,
+    "remoteok": RemoteOKAdapter,
+    "remotive": RemotiveAdapter,
 }
 
 
