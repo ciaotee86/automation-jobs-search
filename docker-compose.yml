@@ -6,6 +6,7 @@
 #   - Default (core): postgres, redis, api, worker, scheduler, dashboard
 #   - tunnel (NAT VPS, no public 80/443): `docker compose --profile tunnel up -d`
 #   - caddy  (dedicated IPv4 + TLS):    `docker compose --profile caddy up -d`
+#   - backup (daily pg_dump at 03:15):  `docker compose --profile backup up -d`
 # =============================================================================
 
 x-logging: &default-logging
@@ -30,6 +31,14 @@ x-backend-env: &backend-env
   GEMINI_ROTATION_STRATEGY: ${GEMINI_ROTATION_STRATEGY:-sticky}
   GEMINI_COOLDOWN_RPM_SECONDS: ${GEMINI_COOLDOWN_RPM_SECONDS:-65}
   GEMINI_COOLDOWN_RPD_SECONDS: ${GEMINI_COOLDOWN_RPD_SECONDS:-3600}
+  TRUST_CLOUDFLARE_HEADERS: ${TRUST_CLOUDFLARE_HEADERS:-false}
+  AI_BATCH_MAX_JOBS: ${AI_BATCH_MAX_JOBS:-10}
+  WORKER_ENABLE_DISCOVERY: ${WORKER_ENABLE_DISCOVERY:-true}
+  WORKER_ENABLE_AI_BATCH: ${WORKER_ENABLE_AI_BATCH:-true}
+  WORKER_ENABLE_DEEP_ANALYSIS: ${WORKER_ENABLE_DEEP_ANALYSIS:-true}
+  WORKER_ENABLE_REPLY_SYNC: ${WORKER_ENABLE_REPLY_SYNC:-true}
+  WORKER_ENABLE_RETENTION: ${WORKER_ENABLE_RETENTION:-true}
+  WORKER_ENABLE_DLQ_RETRY: ${WORKER_ENABLE_DLQ_RETRY:-true}
   TIMEZONE: ${TIMEZONE:-Asia/Ho_Chi_Minh}
   TZ: ${TIMEZONE:-Asia/Ho_Chi_Minh}
 
@@ -278,6 +287,53 @@ services:
       api:
         condition: service_healthy
       dashboard:
+        condition: service_healthy
+    networks:
+      - internal
+
+  # Optional daily PostgreSQL backup container (default schedule: 03:15 in TIMEZONE).
+  # Mounts ./infra/scripts (read-only) and ./backups; connects to postgres over internal network.
+  # Requires BACKUP_ENCRYPTION_KEY in .env when APP_ENV=production.
+  # For off-VPS sync via rclone, set RCLONE_REMOTE in .env (and mount rclone config if needed).
+  backup:
+    image: postgres:16-alpine
+    profiles: ["backup"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    mem_limit: 128m
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      POSTGRES_USER: ${POSTGRES_USER:-jobhunter}
+      POSTGRES_DB: ${POSTGRES_DB:-jobhunter}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      BACKUP_PG_HOST: postgres
+      BACKUP_PG_PORT: "5432"
+      BACKUP_DIR: /app/backups/postgres
+      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:-}
+      ALLOW_UNENCRYPTED_BACKUP: ${ALLOW_UNENCRYPTED_BACKUP:-false}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-7}
+      BACKUP_MAX_FILES: ${BACKUP_MAX_FILES:-14}
+      RCLONE_REMOTE: ${RCLONE_REMOTE:-}
+      BACKUP_SYNC_CMD: ${BACKUP_SYNC_CMD:-}
+      BACKUP_CRON_SCHEDULE: ${BACKUP_CRON_SCHEDULE:-15 3 * * *}
+      TZ: ${TIMEZONE:-Asia/Ho_Chi_Minh}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        apk add --no-cache bash openssl findutils tzdata >/dev/null
+        if [ -n "$${RCLONE_REMOTE:-}" ]; then apk add --no-cache rclone >/dev/null; fi
+        echo "$${BACKUP_CRON_SCHEDULE} /bin/bash /app/infra/scripts/backup_pg.sh >> /proc/1/fd/1 2>> /proc/1/fd/2" > /etc/crontabs/root
+        exec crond -f -l 2
+    volumes:
+      - ./infra/scripts:/app/infra/scripts:ro
+      - ./backups:/app/backups
+    depends_on:
+      postgres:
         condition: service_healthy
     networks:
       - internal
