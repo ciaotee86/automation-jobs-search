@@ -52,7 +52,7 @@ from backend.db.models.enums import (
     SourceHealthStatus,
     SourceType,
 )
-from backend.db.seed import seed_all_documented_sources, seed_project_first_sources
+from backend.db.seed import seed_project_first_sources
 from backend.db.session import get_session_factory
 from backend.integrations.gemini.client import MockGeminiClient
 from backend.integrations.source_adapters import ssrf
@@ -1394,30 +1394,85 @@ class TestV11ContractsShadowActiveSourcesAndApi:
             assert src.policy_status == PolicyStatus.PENDING_REVIEW
             assert src.enabled is False
 
-    async def test_seed_all_documented_sources_registers_six_sources_idempotently(
+    async def test_peopleperhour_and_freelancermap_public_web_adapters_parse_and_resolve(
         self,
-        db_session: AsyncSession,
+        _stub_public_dns: None,
     ) -> None:
-        created_first = await seed_all_documented_sources(db_session)
-        assert created_first == 6
+        from backend.integrations.source_adapters.freelancermap import (
+            FreelancermapAdapter,
+            parse_freelancermap_listing_html,
+        )
+        from backend.integrations.source_adapters.peopleperhour import (
+            PeoplePerHourAdapter,
+            parse_peopleperhour_listing_html,
+        )
 
-        created_second = await seed_all_documented_sources(db_session)
-        assert created_second == 0
+        pph_html = (
+            '<ul><li class="list__item-1">'
+            '<div class="card__price-1"><span class="title-nano">$350</span></div>'
+            '<h6 class="item__title-1"><a class="item__url-1" '
+            'href="https://www.peopleperhour.com/freelance-jobs/technology-programming/api-sync-4534874">'
+            "Build Python API Sync Script</a></h6>"
+            '<p class="item__desc-1">Need a 1-week FastAPI webhook integration.</p>'
+            '<div class="card__footer-left-1"><span>3 hours ago</span><span>12 proposals</span><span>Remote</span></div>'
+            "</li></ul>"
+        )
+        pph_rows = parse_peopleperhour_listing_html(
+            pph_html,
+            base_url="https://www.peopleperhour.com/freelance-jobs/technology-programming",
+        )
+        assert len(pph_rows) == 1
+        pph_adapter = PeoplePerHourAdapter()
+        pph_dto = pph_adapter.normalize(pph_rows[0])
+        assert pph_dto.source_key == "pph-4534874"
+        assert pph_dto.metadata["budget_min"] == 350.0
+        assert pph_dto.metadata["budget_currency"] == "USD"
+        assert pph_dto.metadata["platform_messaging_only"] is True
+        await pph_adapter.close()
 
-        rows = list((await db_session.execute(select(Source))).scalars().all())
-        by_name = {s.name: s for s in rows}
-        for expected_name in (
-            "PeoplePerHour",
-            "freelancermap",
-            "Workana",
-            "Guru",
-            "RemoteOK",
-            "Remotive",
-        ):
-            assert expected_name in by_name
-            src = by_name[expected_name]
-            assert src.policy_status == PolicyStatus.PENDING_REVIEW
-            assert src.enabled is False
+        fmap_html = (
+            '<div class="project-card"><div class="project-info">'
+            '<div class="project-card-company"><span>Acme GmbH</span></div>'
+            '<a data-id="project-card-title" href="/project/fastapi-bot-3086932">FastAPI Automation Bot</a>'
+            '<div data-testid="city"><span>Berlin, Germany</span></div>'
+            '<div data-testid="remoteInPercent"><span>100% Remote</span></div>'
+            '<div data-testid="type"><span>Freelance</span></div>'
+            '<div data-testid="duration"><span>3 weeks</span></div>'
+            "</div></div>"
+        )
+        fmap_rows = parse_freelancermap_listing_html(
+            fmap_html,
+            base_url="https://www.freelancermap.com/projects",
+        )
+        assert len(fmap_rows) == 1
+        fmap_adapter = FreelancermapAdapter()
+        fmap_dto = fmap_adapter.normalize(fmap_rows[0])
+        assert fmap_dto.source_key == "fmap-3086932"
+        assert fmap_dto.source_url == "https://www.freelancermap.com/project/fastapi-bot-3086932"
+        assert "100% Remote" in fmap_dto.description
+        assert "3 weeks" in fmap_dto.description
+        await fmap_adapter.close()
+
+        pph_src = _make_source(
+            name="PeoplePerHour",
+            source_type=SourceType.PROJECT_MARKETPLACE,
+            base_url="https://www.peopleperhour.com/freelance-jobs/technology-programming",
+            access_method=AccessMethod.PUBLIC_WEB_APPROVED,
+            policy_status=PolicyStatus.APPROVED,
+            enabled=True,
+            config_json={"adapter": "peopleperhour", "platform_messaging_only": True},
+        )
+        fmap_src = _make_source(
+            name="freelancermap",
+            source_type=SourceType.SHORT_TERM_CONTRACT_BOARD,
+            base_url="https://www.freelancermap.com/projects",
+            access_method=AccessMethod.PUBLIC_WEB_APPROVED,
+            policy_status=PolicyStatus.APPROVED,
+            enabled=True,
+            config_json={"adapter": "freelancermap"},
+        )
+        assert isinstance(build_adapter_for_source(pph_src), PeoplePerHourAdapter)
+        assert isinstance(build_adapter_for_source(fmap_src), FreelancermapAdapter)
 
     async def test_workana_platform_messaging_only_forces_email_to_platform_only(
         self,

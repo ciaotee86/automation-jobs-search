@@ -5,7 +5,7 @@ echo "[api_entrypoint] Applying Alembic database migrations..."
 alembic -c backend/alembic.ini upgrade head
 
 echo "[api_entrypoint] Running idempotent seed..."
-python -m backend.db.seed --with-all-sources
+python -m backend.db.seed --with-project-sources
 
 echo "[api_entrypoint] Starting Uvicorn API server..."
 exec uvicorn backend.apps.api.main:app \

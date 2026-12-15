@@ -329,7 +329,7 @@ export default function SourcesPage() {
     try {
       const runRes = await apiClient.sources.scan(source.id, {
         page_limit: 25,
-        max_pages: 2,
+        max_pages: 1,
       });
       await Promise.all([loadSources(), loadRuns(source.id)]);
       setActionBanner({

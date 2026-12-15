@@ -171,36 +171,40 @@ PROJECT_FIRST_CANDIDATE_SOURCES: tuple[dict[str, Any], ...] = (
     {
         "name": "PeoplePerHour",
         "source_type": SourceType.PROJECT_MARKETPLACE,
-        "access_method": AccessMethod.AUTHORIZED_ALERT,
-        "base_url": "https://www.peopleperhour.com/freelance-jobs",
+        "access_method": AccessMethod.PUBLIC_WEB_APPROVED,
+        "base_url": "https://www.peopleperhour.com/freelance-jobs/technology-programming",
         "policy_status": PolicyStatus.PENDING_REVIEW,
         "enabled": False,
+        "rate_limit_rpm": 20,
         "source_fit_status": SourceFitStatus.UNKNOWN,
         "target_markets_json": ["US", "CA", "AU", "EU", "VN"],
         "languages_json": ["en"],
         "project_types_json": ["web_dev", "automation", "ai_integration"],
         "config_json": {
-            "adapter": "authorized_alert",
+            "adapter": "peopleperhour",
             "priority_tier": 1,
             "platform_messaging_only": True,
+            "rate_limit_rpm": 20,
             "alert_sender_domains": ["peopleperhour.com"],
         },
     },
     {
         "name": "freelancermap",
         "source_type": SourceType.SHORT_TERM_CONTRACT_BOARD,
-        "access_method": AccessMethod.AUTHORIZED_ALERT,
+        "access_method": AccessMethod.PUBLIC_WEB_APPROVED,
         "base_url": "https://www.freelancermap.com/projects",
         "policy_status": PolicyStatus.PENDING_REVIEW,
         "enabled": False,
+        "rate_limit_rpm": 15,
         "source_fit_status": SourceFitStatus.UNKNOWN,
         "target_markets_json": ["EU", "US", "CA", "AU"],
         "languages_json": ["en"],
         "project_types_json": ["it_contract", "web_dev", "automation", "ai_integration"],
         "config_json": {
-            "adapter": "authorized_alert",
+            "adapter": "freelancermap",
             "priority_tier": 2,
             "platform_messaging_only": False,
+            "rate_limit_rpm": 15,
             "alert_sender_domains": ["freelancermap.com"],
         },
     },
@@ -238,43 +242,6 @@ PROJECT_FIRST_CANDIDATE_SOURCES: tuple[dict[str, Any], ...] = (
             "priority_tier": 4,
             "platform_messaging_only": True,
             "alert_sender_domains": ["guru.com"],
-        },
-    },
-)
-
-DOCUMENTED_PUBLIC_API_SOURCES: tuple[dict[str, Any], ...] = (
-    {
-        "name": "RemoteOK",
-        "source_type": SourceType.JOB_BOARD,
-        "access_method": AccessMethod.OFFICIAL_API,
-        "base_url": "https://remoteok.com/api",
-        "policy_status": PolicyStatus.PENDING_REVIEW,
-        "enabled": False,
-        "rate_limit_rpm": 30,
-        "source_fit_status": SourceFitStatus.UNKNOWN,
-        "target_markets_json": ["US", "CA", "AU", "EU", "VN"],
-        "languages_json": ["en"],
-        "project_types_json": ["web_dev", "automation", "ai_integration"],
-        "config_json": {
-            "adapter": "remoteok",
-            "rate_limit_rpm": 30,
-        },
-    },
-    {
-        "name": "Remotive",
-        "source_type": SourceType.JOB_BOARD,
-        "access_method": AccessMethod.OFFICIAL_API,
-        "base_url": "https://remotive.com/api/remote-jobs",
-        "policy_status": PolicyStatus.PENDING_REVIEW,
-        "enabled": False,
-        "rate_limit_rpm": 30,
-        "source_fit_status": SourceFitStatus.UNKNOWN,
-        "target_markets_json": ["US", "CA", "AU", "EU", "VN"],
-        "languages_json": ["en"],
-        "project_types_json": ["web_dev", "automation", "ai_integration"],
-        "config_json": {
-            "adapter": "remotive",
-            "rate_limit_rpm": 30,
         },
     },
 )
@@ -318,13 +285,10 @@ async def seed_defaults(session: AsyncSession) -> dict[str, int]:
     }
 
 
-async def _seed_source_group(
-    session: AsyncSession,
-    items: Sequence[dict[str, Any]],
-) -> int:
-    """Idempotently register candidate sources in PENDING_REVIEW (enabled=False)."""
+async def seed_project_first_sources(session: AsyncSession) -> int:
+    """Idempotently register the 4 candidate project-first sources in PENDING_REVIEW."""
     sources_created = 0
-    for item in items:
+    for item in PROJECT_FIRST_CANDIDATE_SOURCES:
         stmt = select(Source).where(
             Source.name == item["name"],
             Source.base_url == item["base_url"],
@@ -338,36 +302,14 @@ async def _seed_source_group(
     return sources_created
 
 
-async def seed_project_first_sources(session: AsyncSession) -> int:
-    """Idempotently register the 4 candidate project-first sources in PENDING_REVIEW."""
-    return await _seed_source_group(session, PROJECT_FIRST_CANDIDATE_SOURCES)
-
-
-async def seed_public_api_sources(session: AsyncSession) -> int:
-    """Idempotently register documented Official API sources (RemoteOK, Remotive) in PENDING_REVIEW."""
-    return await _seed_source_group(session, DOCUMENTED_PUBLIC_API_SOURCES)
-
-
-async def seed_all_documented_sources(session: AsyncSession) -> int:
-    """Idempotently register all 6 documented candidate sources in PENDING_REVIEW."""
-    project_created = await seed_project_first_sources(session)
-    api_created = await seed_public_api_sources(session)
-    return project_created + api_created
-
-
 async def _run_cli(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        description="Seed default capabilities, settings, and optional candidate sources."
+        description="Seed default capabilities, settings, and optional project sources."
     )
     parser.add_argument(
         "--with-project-sources",
         action="store_true",
         help="Also register candidate project-first sources in PENDING_REVIEW (enabled=False).",
-    )
-    parser.add_argument(
-        "--with-all-sources",
-        action="store_true",
-        help="Register all 6 documented candidate sources (project-first + RemoteOK/Remotive) in PENDING_REVIEW.",
     )
     args = parser.parse_args(list(argv) if argv is not None else [])
 
@@ -380,9 +322,7 @@ async def _run_cli(argv: Sequence[str] | None = None) -> None:
         factory = get_session_factory()
         async with factory() as session:
             counts = await seed_defaults(session)
-            if args.with_all_sources:
-                counts["documented_sources_created"] = await seed_all_documented_sources(session)
-            elif args.with_project_sources:
+            if args.with_project_sources:
                 counts["project_sources_created"] = await seed_project_first_sources(session)
             print(f"Seed complete: {counts}")
     finally:
